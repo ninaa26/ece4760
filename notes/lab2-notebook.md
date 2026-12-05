@@ -28,7 +28,7 @@ A fresh breadboard; nothing is carried over from Lab 1.
 | VGA cable | adapter → monitor | |
 | Rotary encoder, Bourns PEC11 | A → GP2 (pin 4), B → GP3 (pin 5), C → GND | as in the group's encoder code; part number ___; not yet pushed into the breadboard (wires on its legs) |
 | Encoder push switch | → GP4 (pin 6) and GND | not wired yet; needed for week 3 |
-| MCP4822 DAC + audio jack | GP5/6/7 → CS/SCK/SDI, VOUTB → jack | added at step 6 |
+| MCP4822 DAC + audio jack | GP5/6/7 → CS/SCK/SDI, VOUTA → jack (was VOUTB until 2026-09-25; `ours.c` uses channel A) | added at step 6 |
 | Reset button | none | flash with BOOTSEL held while plugging in USB |
 
 ---
@@ -92,5 +92,40 @@ Claude (Claude Code) was used on 2026-09-23 for:
   guide generator in `tools/lab2-guide/`.
 - The `flash.sh` fixes (show build errors; work with folders like `tools/vga-test`)
   and the VS Code tasks.
+
+On 2026-09-25, in the group's own file `Lab2_Galton/ours.c` (the build now
+compiles `ours.c` instead of `animation.c`; `hardware_spi` and `pico_rand` were
+added to `CMakeLists.txt`):
+
+- Set the handout Fig. 2 numbers: ball radius 4, peg radius 6, gravity 0.37,
+  bounciness 0.5, peg spacing 19 and 38.
+- Changed the peg bounce to the Collisions page's coefficient-of-restitution
+  formula, Δv = −(1 + C_R)(n̂·v)n̂, at the student's request.
+- Bug fixes found by simulating the code on a laptop: with the new gravity, the
+  ball jumped past the single peg's centre in one frame and never bounced
+  (the peg was moved up from y = 250 to y = 80); `srand(time_us_32())` gave the
+  same drops after each power-up (it's now `srand(get_rand_32())`); a start speed
+  of exactly 0 balanced the ball on the top peg forever.
+- Extended the group's one-ball, one-peg code to 16 rows (136 pegs) and 10
+  balls released 20 frames apart, with a thunk on each new peg. `playThunk()`
+  now restarts the sound on every hit instead of skipping hits while it plays.
+- The rotary encoder now sets the number of balls (1 to 100, starts at 10):
+  the group's encoder interrupt clamps `encoder_count`, and the frame loop
+  adds or removes balls to match it.
+- Histogram: the student wrote the bin counting, the text readout and the
+  scaled bars from Claude's step-by-step outline; Claude fixed compile errors
+  in the bar code (`intk`, two missing `}`, text buffers declared outside the
+  thread).
+- Bounce rule: the student chose to keep the Collisions-page formula over the
+  lab page's pseudocode (−2 bounce, then the whole velocity × bounciness on a
+  new peg). In a laptop simulation of 2000 balls, the formula hit about 7 new
+  pegs per ball and 1945 wall bounces; the pseudocode hit about 16 and 572.
+  Not yet compared on the board: ___
+- 2026-09-25, after seeing it on the board (balls flying sideways, both end
+  cups tallest), the student switched to the lab page's pseudocode: −2
+  bounce, then the whole velocity × bounciness on a new peg. Simulated with
+  17 cups: 16 pegs per ball, middle cups tallest, but still wide (standard
+  deviation about 4.7 cups vs 2.0 for an ideal board). Lower bounciness
+  narrows it: 0.4 → 3.8, 0.3 → 2.8 (simulation, not measured).
 
 Words exchanged: ___ (take from the session transcript when writing the report)

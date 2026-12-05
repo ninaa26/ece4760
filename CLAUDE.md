@@ -58,7 +58,7 @@ next, what hasn't been checked on the board).
 | 4760 VGA adapter board (resistors on it) | plugs in beside pins 21–27: HSYNC GP16, VSYNC GP17, GND, L GREEN GP18, H GREEN GP19, BLUE GP20, RED GP21 |
 | Rotary encoder, Bourns PEC11 | A → GP2 (pin 4), B → GP3 (pin 5), C (middle pin) → GND |
 | Encoder push switch | GP4 (pin 6) + GND. Not wired yet; needed in week 3 |
-| MCP4822 DAC (step 6) | CS GP5, SCK GP6, SDI GP7; VOUTB → audio jack |
+| MCP4822 DAC (step 6) | CS GP5, SCK GP6, SDI GP7; VOUTA → audio jack (moved from VOUTB 2026-09-25 to match the group's `ours.c`, which writes DAC channel A; the field guide's step 6 code uses channel B) |
 | On-board LED | GP25 |
 
 ## The Lab 2 field guide

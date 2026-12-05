@@ -1,252 +1,486 @@
-
 /**
- * Hunter Adams (vha3@cornell.edu)
+ * Week 1 Digital Galton Board
  *
- * This demonstration animates two balls bouncing about the screen.
- * Through a serial interface, the user can change the ball color.
+ * Encoder:
+ *   A   -> GP2
+ *   B   -> GP3
+ *   COM -> GND
  *
- * HARDWARE CONNECTIONS
-  - GPIO 16 ---> VGA Hsync
-  - GPIO 17 ---> VGA Vsync
-  - GPIO 18 ---> VGA Green lo-bit --> 470 ohm resistor --> VGA_Green
-  - GPIO 19 ---> VGA Green hi_bit --> 330 ohm resistor --> VGA_Green
-  - GPIO 20 ---> 330 ohm resistor ---> VGA-Blue
-  - GPIO 21 ---> 330 ohm resistor ---> VGA-Red
-  - RP2040 GND ---> VGA-GND
+ * DAC:
+ *   CS   -> GP5
+ *   SCK  -> GP6
+ *   MOSI -> GP7
  *
- * RESOURCES USED
- *  - PIO state machines 0, 1, and 2 on PIO instance 0
- *  - DMA channels (2, by claim mechanism)
- *  - 153.6 kBytes of RAM (for pixel color data)
- *
+ * VGA:
+ *   GP16 -> Hsync
+ *   GP17 -> Vsync
+ *   GP18 -> Green low
+ *   GP19 -> Green high
+ *   GP20 -> Blue
+ *   GP21 -> Red
  */
 
-// Include the VGA grahics library
 #include "VGA/vga16_graphics_v3.h"
-// Include standard libraries
+
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
 #include <math.h>
 #include <string.h>
-// Include Pico libraries
+
 #include "pico/stdlib.h"
-#include "pico/divider.h"
-#include "pico/multicore.h"
-#include "pico/sync.h"
-// Include hardware libraries
-#include "hardware/pio.h"
-#include "hardware/dma.h"
+#include "hardware/gpio.h"
 #include "hardware/clocks.h"
-#include "hardware/pll.h"
-// Include protothreads
+#include "hardware/dma.h"
+#include "hardware/spi.h"
+
 #include "pt_cornell_rp2040_v1_4.h"
 
-// === the fixed point macros ========================================
-typedef signed int fix15 ;
-#define multfix15(a,b) ((fix15)((((signed long long)(a))*((signed long long)(b)))>>15))
-#define float2fix15(a) ((fix15)((a)*32768.0)) // 2^15
-#define fix2float15(a) ((float)(a)/32768.0)
-#define absfix15(a) abs(a)
-#define int2fix15(a) ((fix15)(a << 15))
-#define fix2int15(a) ((int)(a >> 15))
-#define char2fix15(a) (fix15)(((fix15)(a)) << 15)
-#define divfix(a,b) (fix15)(div_s64s64( (((signed long long)(a)) << 15), ((signed long long)(b))))
 
-// Wall detection
-#define hitBottom(b) (b>int2fix15(380))
-#define hitTop(b) (b<int2fix15(100))
-#define hitLeft(a) (a<int2fix15(100))
-#define hitRight(a) (a>int2fix15(540))
+// ============================================================
+// Fixed point
+// ============================================================
 
-// uS per frame at 60 fps, and the Pico's on-board LED
-#define FRAME_PERIOD_US 16667
-#define LED_PIN 25
+typedef signed int fix15;
 
-// === rotary encoder ===
-// These numbers mean GP2 and GP3, NOT physical header pins 2 and 3.
-// Encoder A -> GP2 (pin 4), B -> GP3 (pin 5), COM (middle pin) -> GND.
+#define float2fix15(a) ((fix15)((a) * 32768.0))
+#define fix2float15(a) ((float)(a) / 32768.0)
+#define int2fix15(a)   ((fix15)((a) << 15))
+#define fix2int15(a)   ((int)((a) >> 15))
+
+
+// ============================================================
+// Rotary encoder
+// ============================================================
+
 #define ENCODER_A 2
 #define ENCODER_B 3
 
-// The number shown on the screen. volatile because the interrupt changes it.
-volatile int encoder_count = 0 ;
+volatile int encoder_count = 0;
+volatile uint32_t last_encoder_time = 0;
 
-// Last reading of the two switches, as (A << 1) | B.
-// At rest both are open (HIGH, pulled up): 0b11 = 3.
-volatile int encoder_state = 3 ;
-
-// Quarter-steps moved since the knob was last at rest
-volatile int encoder_steps = 0 ;
-
-// Direction table, indexed by (old_state << 2) | new_state.
-// Clockwise, A closes first:  11 -> 01 -> 00 -> 10 -> 11, each move +1.
-// Counter-clockwise is the same backwards, each move -1.
-// No change, or a jump of two (a missed edge), is 0.
-const signed char encoder_table[16] = {
-   0, -1, +1,  0,
-  +1,  0,  0, -1,
-  -1,  0,  0, +1,
-   0, +1, -1,  0
-} ;
-
-// the color of the boid
-char color = WHITE ;
-
-// Boid on core 0
-fix15 boid0_x ;
-fix15 boid0_y ;
-fix15 boid0_vx ;
-fix15 boid0_vy ;
-
-// Runs by itself every time encoder A or B changes (either direction)
 void encoder_callback(uint gpio, uint32_t events)
 {
-  // Read A and B at the same instant
-  uint32_t pins = gpio_get_all() ;
-  int a = (pins >> ENCODER_A) & 1 ;
-  int b = (pins >> ENCODER_B) & 1 ;
-  int new_state = (a << 1) | b ;
+    uint32_t current_time = time_us_32();
 
-  // Look up +1 / -1 / 0 for this move and add it up
-  encoder_steps += encoder_table[(encoder_state << 2) | new_state] ;
-  encoder_state = new_state ;
+    // 3 ms debounce
+    if ((current_time - last_encoder_time) < 3000)
+        return;
 
-  // Back at rest (both switches open)? Then one whole click just finished.
-  // A clean click adds up to +4 or -4. Contact rattle adds +1 then -1, which
-  // cancels, so no debounce timer is needed.
-  if (new_state == 3) {
-    if (encoder_steps >= 2)       encoder_count++ ;   // clockwise
-    else if (encoder_steps <= -2) encoder_count-- ;   // counter-clockwise
-    encoder_steps = 0 ;
-  }
+    last_encoder_time = current_time;
+
+    if (gpio_get(ENCODER_B))
+        encoder_count++;
+    else
+        encoder_count--;
 }
 
-// Create a boid
-void spawnBoid(fix15* x, fix15* y, fix15* vx, fix15* vy, int direction)
+
+// ============================================================
+// DAC + DMA audio
+// ============================================================
+
+#define PIN_CS   5
+#define PIN_SCK  6
+#define PIN_MOSI 7
+
+#define SPI_PORT spi0
+
+#define DAC_CONFIG_CHAN_A 0b0011000000000000
+#define SOUND_SAMPLES 2048
+
+unsigned short sound_buffer[SOUND_SAMPLES];
+int audio_dma_chan;
+
+
+void buildSoundBuffer()
 {
-  // Start in center of screen
-  *x = int2fix15(320) ;
-  *y = int2fix15(240) ;
-  // Choose left or right
-  if (direction) *vx = int2fix15(3) ;
-  else *vx = int2fix15(-3) ;
-  // Moving down
-  *vy = int2fix15(1) ;
+    for (int i = 0; i < SOUND_SAMPLES; i++)
+    {
+        float t = (float)i / SOUND_SAMPLES;
+
+        // Decreasing amplitude
+        float envelope = 1.0f - t;
+
+        // 18-cycle sine wave
+        float wave = sinf(2.0f * 3.14159265f * 18.0f * t);
+
+        int sample =
+            2048 +
+            (int)(1800.0f * envelope * wave);
+
+        if (sample < 0) sample = 0;
+        if (sample > 4095) sample = 4095;
+
+        sound_buffer[i] =
+            DAC_CONFIG_CHAN_A |
+            (sample & 0x0fff);
+    }
 }
 
-// Draw the boundaries
-void drawArena() {
-  drawVLine(100, 100, 280, WHITE) ;
-  drawVLine(540, 100, 280, WHITE) ;
-  drawHLine(100, 100, 440, WHITE) ;
-  drawHLine(100, 380, 440, WHITE) ;
-}
 
-// Detect wallstrikes, update velocity and position
-void wallsAndEdges(fix15* x, fix15* y, fix15* vx, fix15* vy)
+void initAudio()
 {
-  // Reverse direction if we've hit a wall
-  if (hitTop(*y)) {
-    *vy = (-*vy) ;
-    *y  = (*y + int2fix15(5)) ;
-  }
-  if (hitBottom(*y)) {
-    *vy = (-*vy) ;
-    *y  = (*y - int2fix15(5)) ;
-  }
-  if (hitRight(*x)) {
-    *vx = (-*vx) ;
-    *x  = (*x - int2fix15(5)) ;
-  }
-  if (hitLeft(*x)) {
-    *vx = (-*vx) ;
-    *x  = (*x + int2fix15(5)) ;
-  }
+    spi_init(SPI_PORT, 20000000);
 
-  // Update position using velocity
-  *x = *x + *vx ;
-  *y = *y + *vy ;
+    spi_set_format(
+        SPI_PORT,
+        16,
+        0,
+        0,
+        SPI_MSB_FIRST
+    );
+
+    gpio_set_function(PIN_CS, GPIO_FUNC_SPI);
+    gpio_set_function(PIN_SCK, GPIO_FUNC_SPI);
+    gpio_set_function(PIN_MOSI, GPIO_FUNC_SPI);
+
+    buildSoundBuffer();
+
+    audio_dma_chan =
+        dma_claim_unused_channel(true);
+
+    dma_channel_config config =
+        dma_channel_get_default_config(audio_dma_chan);
+
+    channel_config_set_transfer_data_size(
+        &config,
+        DMA_SIZE_16
+    );
+
+    channel_config_set_read_increment(
+        &config,
+        true
+    );
+
+    channel_config_set_write_increment(
+        &config,
+        false
+    );
+
+    // DMA timer controls audio sample rate
+    dma_timer_set_fraction(
+        0,
+        0x0017,
+        0xffff
+    );
+
+    channel_config_set_dreq(
+        &config,
+        0x3b
+    );
+
+    dma_channel_configure(
+        audio_dma_chan,
+        &config,
+        &spi_get_hw(SPI_PORT)->dr,
+        sound_buffer,
+        SOUND_SAMPLES,
+        false
+    );
 }
 
-// Animation on core 0
-static PT_THREAD (protothread_anim(struct pt *pt))
+
+void playThunk()
 {
-    // Mark beginning of thread
+    if (dma_channel_is_busy(audio_dma_chan))
+        return;
+
+    dma_channel_set_read_addr(
+        audio_dma_chan,
+        sound_buffer,
+        false
+    );
+
+    dma_channel_set_trans_count(
+        audio_dma_chan,
+        SOUND_SAMPLES,
+        true
+    );
+}
+
+
+// ============================================================
+// Galton board
+// ============================================================
+
+#define BALL_RADIUS 7
+#define PEG_RADIUS  8
+
+#define PEG_X 320
+#define PEG_Y 250
+
+#define LEFT_EDGE   8
+#define RIGHT_EDGE  632
+#define BOTTOM_EDGE 475
+
+#define GRAVITY    float2fix15(0.12f)
+#define BOUNCINESS 0.75f
+
+fix15 ball_x;
+fix15 ball_y;
+fix15 ball_vx;
+fix15 ball_vy;
+
+bool touching_peg = false;
+
+
+// ============================================================
+// Ball spawn
+// ============================================================
+
+void spawnBall()
+{
+    ball_x = int2fix15(320);
+    ball_y = int2fix15(30);
+
+    // Random vx from -0.50 to +0.50
+    float random_vx =
+        ((float)(rand() % 101) - 50.0f) / 100.0f;
+
+    ball_vx = float2fix15(random_vx);
+
+    // Starts with no vertical velocity
+    ball_vy = 0;
+
+    touching_peg = false;
+}
+
+
+// ============================================================
+// Ball motion
+// ============================================================
+
+void updateBallPosition()
+{
+    ball_x += ball_vx;
+    ball_y += ball_vy;
+
+    // Positive y points downward
+    ball_vy += GRAVITY;
+}
+
+
+// ============================================================
+// Peg collision
+// ============================================================
+
+void checkPegCollision()
+{
+    float dx =
+        fix2float15(ball_x) - PEG_X;
+
+    float dy =
+        fix2float15(ball_y) - PEG_Y;
+
+    float collision_distance =
+        BALL_RADIUS + PEG_RADIUS;
+
+    // Cheap check before sqrt()
+    if (fabsf(dx) >= collision_distance ||
+        fabsf(dy) >= collision_distance)
+    {
+        touching_peg = false;
+        return;
+    }
+
+    float distance =
+        sqrtf(dx * dx + dy * dy);
+
+    if (distance >= collision_distance)
+    {
+        touching_peg = false;
+        return;
+    }
+
+    if (distance < 0.001f)
+        distance = 0.001f;
+
+    // Unit normal from peg -> ball
+    float nx = dx / distance;
+    float ny = dy / distance;
+
+    float vx = fix2float15(ball_vx);
+    float vy = fix2float15(ball_vy);
+
+    // Reflection equation
+    float intermediate =
+        -2.0f * (nx * vx + ny * vy);
+
+    // Move ball outside peg
+    ball_x = float2fix15(
+        PEG_X + nx * (collision_distance + 1.0f)
+    );
+
+    ball_y = float2fix15(
+        PEG_Y + ny * (collision_distance + 1.0f)
+    );
+
+    // Only reflect if moving into peg
+    if (intermediate > 0.0f)
+    {
+        vx += nx * intermediate;
+        vy += ny * intermediate;
+
+        vx *= BOUNCINESS;
+        vy *= BOUNCINESS;
+
+        ball_vx = float2fix15(vx);
+        ball_vy = float2fix15(vy);
+
+        if (!touching_peg)
+            playThunk();
+    }
+
+    touching_peg = true;
+}
+
+
+// ============================================================
+// Screen edges
+// ============================================================
+
+void checkScreenEdges()
+{
+    int x = fix2int15(ball_x);
+    int y = fix2int15(ball_y);
+
+    if (x < LEFT_EDGE + BALL_RADIUS)
+    {
+        ball_x =
+            int2fix15(LEFT_EDGE + BALL_RADIUS);
+
+        ball_vx = -ball_vx;
+    }
+
+    if (x > RIGHT_EDGE - BALL_RADIUS)
+    {
+        ball_x =
+            int2fix15(RIGHT_EDGE - BALL_RADIUS);
+
+        ball_vx = -ball_vx;
+    }
+
+    // Respawn after leaving bottom
+    if (y > BOTTOM_EDGE + BALL_RADIUS)
+        spawnBall();
+}
+
+
+// ============================================================
+// Drawing
+// ============================================================
+
+void drawGaltonScene()
+{
+    fillCircle(
+        PEG_X,
+        PEG_Y,
+        PEG_RADIUS,
+        RED
+    );
+
+    fillCircle(
+        fix2int15(ball_x),
+        fix2int15(ball_y),
+        BALL_RADIUS,
+        WHITE
+    );
+}
+
+
+// ============================================================
+// VGA / physics thread
+// ============================================================
+
+static PT_THREAD(protothread_display(struct pt *pt))
+{
     PT_BEGIN(pt);
 
-    // Space to build on-screen text in
-    static char text[48] ;
-    // Frame timing
-    static uint32_t frame_start ;           // when this frame's work began (us)
-    static int spare_us = FRAME_PERIOD_US ; // time left over last frame (us)
+    static char encoder_text[40];
 
-    // Spawn a boid
-    spawnBoid(&boid0_x, &boid0_y, &boid0_vx, &boid0_vy, 0);
+    spawnBall();
 
-    while(1) {
-      // Wait for the signal that the buffer's changed
-      PT_YIELD_UNTIL(pt, draw_start_signal()) ;
-      frame_start = time_us_32() ;
-      // Clear the buffer
-      clearLowFrame(0, BLACK);
-      // update boid's position and velocity
-      wallsAndEdges(&boid0_x, &boid0_y, &boid0_vx, &boid0_vy) ;
-      // draw the boid at its new position
-      fillCircle(fix2int15(boid0_x), fix2int15(boid0_y), 15, color);
-      // draw the boundaries
-      drawArena() ;
-      // Show the encoder count in the top-left corner
-      sprintf(text, "Encoder Count: %d", encoder_count) ;
-      drawTextArial24(10, 10, text, WHITE, BLACK) ;
+    while (1)
+    {
+        PT_YIELD_UNTIL(
+            pt,
+            draw_start_signal()
+        );
 
-      // Spare time, under the count
-      sprintf(text, "Spare time: %d us", spare_us) ;
-      drawTextGLCD(10, 40, text, WHITE, BLACK) ;
+        clearLowFrame(0, BLACK);
 
-      // How much of the 16.7 ms frame was left? LED on if we ran over.
-      spare_us = FRAME_PERIOD_US - (int)(time_us_32() - frame_start) ;
-      gpio_put(LED_PIN, spare_us < 0) ;
-     // NEVER exit while
-    } // END WHILE(1)
-  PT_END(pt);
-} // animation thread
+        updateBallPosition();
+        checkPegCollision();
+        checkScreenEdges();
 
+        drawGaltonScene();
 
-// ========================================
-// === main
-// ========================================
-// USE ONLY C-sdk library
-int main(){
-  set_sys_clock_khz(150000, true) ;
-  // initialize stio
-  stdio_init_all() ;
+        sprintf(
+            encoder_text,
+            "Encoder: %d",
+            encoder_count
+        );
 
-  // initialize VGA
-  initVGA() ;
+        drawTextAscii(
+            20,
+            20,
+            encoder_text,
+            CYAN,
+            BLACK
+        );
 
-  // On-board LED: lights when a frame runs late
-  gpio_init(LED_PIN) ;
-  gpio_set_dir(LED_PIN, GPIO_OUT) ;
+        // drawTextAscii(
+        //     20,
+        //     40,
+        //     "Week 1 Checkpoint 2",
+        //     WHITE,
+        //     BLACK
+        // );
+    }
 
-  // Rotary encoder: A and B are inputs with pull-ups
-  // (not touching COM = HIGH, touching COM/GND = LOW)
-  gpio_init(ENCODER_A) ;
-  gpio_set_dir(ENCODER_A, GPIO_IN) ;
-  gpio_pull_up(ENCODER_A) ;
-  gpio_init(ENCODER_B) ;
-  gpio_set_dir(ENCODER_B, GPIO_IN) ;
-  gpio_pull_up(ENCODER_B) ;
-
-  // Start from wherever the knob really is
-  encoder_state = (gpio_get(ENCODER_A) << 1) | gpio_get(ENCODER_B) ;
-
-  // Run encoder_callback on every change of A and of B (falling and rising)
-  gpio_set_irq_enabled_with_callback(ENCODER_A, GPIO_IRQ_EDGE_FALL | GPIO_IRQ_EDGE_RISE, true, &encoder_callback) ;
-  gpio_set_irq_enabled(ENCODER_B, GPIO_IRQ_EDGE_FALL | GPIO_IRQ_EDGE_RISE, true) ;
-
-  // add threads
-  pt_add_thread(protothread_anim);
-
-  // start scheduler
-  pt_schedule_start ;
+    PT_END(pt);
 }
+
+
+// ============================================================
+// Main
+// ============================================================
+
+int main()
+{
+    set_sys_clock_khz(150000, true);
+
+    stdio_init_all();
+
+    // Encoder
+    gpio_init(ENCODER_A);
+    gpio_set_dir(ENCODER_A, GPIO_IN);
+    gpio_pull_up(ENCODER_A);
+
+    gpio_init(ENCODER_B);
+    gpio_set_dir(ENCODER_B, GPIO_IN);
+    gpio_pull_up(ENCODER_B);
+
+    gpio_set_irq_enabled_with_callback(
+        ENCODER_A,
+        GPIO_IRQ_EDGE_FALL,
+        true,
+        &encoder_callback
+    );
+
+    // VGA
+    initVGA();
+
+    // Audio
+    initAudio();
+
+    // Different random vx each boot
+    srand(time_us_32());
+
+    pt_add_thread(protothread_display);
+
+    pt_schedule_start;
+
+    return 0;
