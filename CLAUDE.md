@@ -38,6 +38,7 @@ next, what hasn't been checked on the board).
     ./build.sh Lab2_Galton          # compile only
     ./flash.sh Lab2_Galton          # compile, wait up to 2 min for the board, copy
     ./flash.sh tools/vga-test       # colour stripes + blinking LED, to test a VGA setup
+    tools/galton-sim/run.sh [file.c] # run a Lab 2 program on the Mac (SDL2 window)
 
 - There's no reset button on the Lab 2 board. To flash: unplug USB, hold
   BOOTSEL, plug back in. The Mac only sees the Pico in that mode: the course
