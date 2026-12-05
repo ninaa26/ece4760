@@ -18,8 +18,8 @@ def wire(ax, pts, color=INK, lw=1.3):
     xs, ys = zip(*pts)
     ax.plot(xs, ys, color=color, lw=lw, solid_capstyle="round")
 
-def arrow(ax, a, b, color=INK, text=None, rad=0.0, fs=8, lw=1.3, toff=(0, 0)):
-    ax.add_patch(FancyArrowPatch(a, b, arrowstyle="-|>", mutation_scale=11, color=color, lw=lw,
+def arrow(ax, a, b, color=INK, text=None, rad=0.0, fs=8, lw=1.3, toff=(0, 0), ls="-"):
+    ax.add_patch(FancyArrowPatch(a, b, arrowstyle="-|>", mutation_scale=11, color=color, lw=lw, linestyle=ls,
                                  connectionstyle=f"arc3,rad={rad}", shrinkA=2, shrinkB=2))
     if text:
         mx, my = (a[0] + b[0]) / 2 + toff[0], (a[1] + b[1]) / 2 + toff[1]
@@ -75,9 +75,9 @@ ax.text(6.6, 8.45, "SPI0, 20 MHz, 16-bit", color=BLUE, fontsize=8, ha="center")
 
 # Audio jack
 wire(ax, [(dx, 7.3), (0.2, 7.3), (0.2, 5.6)], color=ORANGE)
-box(ax, -1.0, 4.4, 2.6, 1.2, "3.5 mm socket\ntip ← VOUTB\nsleeve → GND", fc="#fff4e5", fs=7.5)
-wire(ax, [(0.2, 6.5), (2.9, 6.5), (2.9, 6.0)], color=ORANGE); dot(ax, 0.2, 6.5, ORANGE)
-box(ax, 2.0, 4.8, 1.8, 1.2, "scope\nprobe", fc="#fff4e5", fs=8)
+box(ax, -1.15, 4.0, 3.5, 1.6, "3.5 mm jack (SJ1-3553NG)\ntip (2) + ring (3) ← VOUTB\nsleeve (1) → GND", fc="#fff4e5", fs=7)
+wire(ax, [(0.2, 6.5), (3.3, 6.5), (3.3, 6.0)], color=ORANGE); dot(ax, 0.2, 6.5, ORANGE)
+box(ax, 2.5, 4.8, 1.6, 1.2, "scope\nprobe", fc="#fff4e5", fs=8)
 
 # ISR timing pin
 wire(ax, [(px, 6.4), (7.4, 6.4), (7.4, 5.6)], color=PURPLE)
@@ -86,11 +86,12 @@ box(ax, 6.6, 4.4, 1.5, 1.2, "scope\nGPIO 2", fc="#f5f0ff", fs=7.5)
 # Pot
 wire(ax, [(px, 4.2), (5.4, 4.2), (5.4, 3.2)], color=GREEN)
 ax.add_patch(Rectangle((2.4, 2.2), 4.2, 0.6, fc="#eaf5ea", ec=INK, lw=1.2))
-ax.text(4.5, 1.85, "slide potentiometer (Adafruit 4219, linear)", ha="center", fontsize=8)
+ax.text(4.5, 1.85, "slide potentiometer (Adafruit 4219, 10 kΩ linear)", ha="center", fontsize=8)
+ax.text(4.5, 1.4, "pins 1 and 2 at one end, pin 3 at the other", ha="center", fontsize=6.8, color=MUTE)
 arrow(ax, (5.4, 3.2), (5.4, 2.85), color=GREEN)
 ax.text(5.55, 3.4, "pin 2 wiper", fontsize=7.5, color=GREEN)
-ax.text(2.2, 2.5, "pin 1\n3.3 V", ha="right", va="center", fontsize=7.5)
-ax.text(6.8, 2.5, "pin 3\nGND", ha="left", va="center", fontsize=7.5)
+ax.text(2.25, 2.5, "pin 1\n3.3 V", ha="right", va="center", fontsize=7.5)
+ax.text(6.75, 2.5, "pin 3\nGND", ha="left", va="center", fontsize=7.5)
 
 # Keypad
 kx, ky = 18.6, 5.4
@@ -119,7 +120,7 @@ wire(ax, [(16.5, 3.4), (16.5, 3.15)]); wire(ax, [(16.5, 2.6), (16.5, 2.85)])
 wire(ax, [(16.2, 3.15), (16.8, 3.15)]); ax.plot([16.2, 16.8], [2.85, 2.85], color=INK, lw=1.3)
 ax.text(17.1, 3.0, "reset button\n1 press: reset\n2 presses: bootloader", va="center", ha="left", fontsize=7.5)
 
-ax.text(11.3, 0.35, "Pin numbers from the MCP4822 datasheet and the course's keypad and program-button pages; wiring as built.",
+ax.text(11.3, 0.35, "Pin numbers from the MCP4822, SJ1-3553NG and Adafruit 4219 datasheets and the course's keypad and program-button pages; wiring as built.",
         ha="center", fontsize=7.5, color=MUTE)
 fig.savefig(f"{OUT}/fig_schematic.png", dpi=220, bbox_inches="tight"); plt.close(fig)
 
@@ -155,7 +156,8 @@ for n, (x, y) in S.items():
     ax.add_patch(Circle((x, y), 1.55, fc="#f6f8fa", ec=INK, lw=1.5))
     ax.text(x, y, n.replace("_", "_\n", 1) if len(n) > 11 else n, ha="center", va="center", fontsize=8.5, weight="bold")
 arrow(ax, (4.8, 8.1), (13.2, 8.1), text="valid key i ≥ 0\npossible_key = i", fs=8, toff=(0, 0.55))
-arrow(ax, (13.2, 7.1), (4.8, 7.1), text="i ≠ possible_key", fs=8, toff=(0, -0.45))
+arrow(ax, (13.2, 7.1), (4.8, 7.1), color="#cf222e", ls="--",
+      text="i ≠ possible_key\n(intended; missing in the submitted code)", fs=7.5, toff=(0, -0.7))
 arrow(ax, (14.8, 6.05), (14.8, 4.15), color=BLUE, text="i == possible_key\n→ ACTION FIRES\n(0, *, #, 1–9)", fs=8, toff=(0, 0))
 arrow(ax, (13.2, 2.6), (4.8, 2.6), text="i ≠ possible_key", fs=8, toff=(0, 0.45))
 arrow(ax, (4.6, 3.3), (13.3, 3.3), text="", rad=-0.0)

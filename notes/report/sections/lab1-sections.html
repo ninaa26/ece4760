@@ -1,0 +1,298 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Lab 1 report sections</title>
+<style>
+body{font-family:Arial;font-size:11pt;line-height:1.4;max-width:46em;margin:2em auto}
+.todo{background:#fff2a8} .note{color:#7a5c00;font-style:italic} .cap{text-align:center;font-style:italic;font-size:9.5pt}
+table{border-collapse:collapse} td,th{border:1px solid #999;padding:4px 6px;vertical-align:top;font-size:10pt} th{background:#eee}
+code,pre{font-family:'Courier New'} img{display:block;margin:auto;max-width:100%}
+</style></head><body>
+
+<h1>ECE 4760 Lab 1: sections for the report</h1>
+<p class="note">Drafted by Claude (AI) from our code, lab notebook and bench measurements, to be pasted into the main report. Section and figure numbers follow the main report's outline. Figures 1 to 5 in the main report are the photo, schematic, block diagram, state machine and key map; figures here start at 6. Yellow highlights are things only we can supply or must check. Delete this note and every highlight before submitting.</p>
+
+<!--DEVSETUP-->
+<h2>Development setup and debugging tools</h2>
+
+<h3>Software setup</h3>
+<p>All code was written in C against the Raspberry Pi Pico C/C++ SDK, version 2.3.0, and compiled with the official Arm GNU toolchain (arm-none-eabi-gcc 14.2.Rel1) using CMake and Ninja on an Apple-silicon Mac. The board is a Raspberry Pi Pico 2, so the build sets <code>PICO_BOARD</code> to <code>pico2</code> and the target is the RP2350. The system clock is set to 150 MHz with <code>set_sys_clock_khz(150000, true)</code>.</p>
+<p>Our project started as an unmodified copy of Hunter Adams' <code>Audio/a_Timer_Interrupt_DDS_Demo</code> [6]. The ADC and keypad code were brought in from the course's <code>ADC/Simple_Demo</code> and <code>Human_Input/Keypad</code> demos [6]. The project directory holds four files:</p>
+<table>
+<tr><th>File</th><th>Purpose</th></tr>
+<tr><td><code>birdsong.c</code></td><td>All of our code: the ISR, three protothreads, the debounce state machine and <code>main()</code>.</td></tr>
+<tr><td><code>pt_cornell_rp2040_v1_4.h</code></td><td>The course protothreads library, used unmodified.</td></tr>
+<tr><td><code>CMakeLists.txt</code></td><td>Links <code>pico_stdlib</code>, <code>hardware_spi</code>, <code>hardware_timer</code>, <code>hardware_irq</code>, <code>hardware_adc</code>, <code>hardware_clocks</code>, <code>hardware_sync</code> and <code>pico_bootsel_via_double_reset</code>.</td></tr>
+<tr><td><code>pico_sdk_import.cmake</code></td><td>The SDK's standard import file. CMake stops at the <code>include()</code> line without it.</td></tr>
+</table>
+<p>To build: <code>cmake -S . -B build -G Ninja -DPICO_BOARD=pico2</code>, then <code>cmake --build build</code>. The build produces <code>birdsong.uf2</code>. To flash, press the reset button twice within about 200 ms. <code>pico_bootsel_via_double_reset</code> makes the Pico restart as a USB drive named RP2350. Copying the <code>.uf2</code> onto that drive reprograms the board, and it restarts running the new code as soon as the copy finishes. Because of this, the USB cable never had to be unplugged to reflash.</p>
+<p>Two setup problems cost us time and are worth knowing about when rebuilding this lab:</p>
+<ul>
+<li><b>The Homebrew compiler cannot link.</b> Homebrew's <code>arm-none-eabi-gcc</code> compiles without complaint but fails at the link step with <code>cannot find -lc</code> and <code>cannot find -lg</code>. That package ships without newlib, the C standard library. The fix is Arm's own toolchain release. Those two errors always mean the compiler has no standard library, not that the code is wrong.</li>
+<li><b><code>printf</code> does not come out of the USB cable.</b> The course demos don't enable USB serial, so the SDK sends <code>printf</code> to UART0 on GPIO 0 (TX) and GPIO 1 (RX) at 115 200 baud. A serial terminal on the Pico's USB port shows nothing. Either connect a USB-to-serial adapter to GPIO 0, GPIO 1 and ground, or add <code>pico_enable_stdio_usb(birdsong 1)</code> to <code>CMakeLists.txt</code>. <span class="todo">[Check: which of these did we use during the lab?]</span></li>
+</ul>
+
+<h3>Debugging tools</h3>
+<table>
+<tr><th>Tool</th><th>What it showed us</th><th>How we set it up</th></tr>
+<tr><td>Serial terminal</td><td>Every mode change (<code>tone on</code>, <code>record mode on</code>, <code>compose mode on</code>), every key added to a sequence, and the sample count at the end of each recording (<code>key 3: 187 samples</code>).</td><td><code>printf</code> in the keypad thread. We never print from inside the ISR, because a print takes far longer than the 20 µs the ISR has.</td></tr>
+<tr><td>Oscilloscope on DAC VOUTB</td><td>Waveform shape, frequency and amplitude, and the steps visible at high pitch.</td><td>Probe on MCP4822 pin 6, ground clip on the ground rail.</td></tr>
+<tr><td>Oscilloscope on GPIO 2</td><td>ISR execution time and period.</td><td>The ISR sets GPIO 2 high on entry and low on exit, so the pulse width is the time spent in the ISR.</td></tr>
+<tr><td>Speaker on the 3.5 mm jack</td><td>Clicks, pops, and whether a swoop sounded like a bird.</td><td>Jack tip to VOUTB, sleeve to ground.</td></tr>
+<tr><td>On-board LED (GPIO 25)</td><td>Whether the scheduler was still running. The keypad thread toggles it on every pass, so a steady blink (about 17 Hz) means no thread is stuck.</td><td>Only one thread writes the LED. When two threads toggled it, the blink stopped meaning anything (bug 10, below).</td></tr>
+<tr><td>Standalone course demos</td><td>Whether a new part was wired correctly, before our code touched it.</td><td>The ADC demo and the keypad demo were each flashed and run alone first.</td></tr>
+<tr><td>Measurement build (for this report)</td><td>ISR cycle counts, timing of recordings and playbacks, and the recorded data itself.</td><td>A copy of <code>birdsong.c</code> with USB serial turned on and extra timing lines. Described under Results, Method.</td></tr>
+</table>
+<p class="todo">[Add 2 to 3 sentences in our own words about a time one of these tools found a problem, e.g. "The serial log showed ___ when ___, which told us ___."]</p>
+
+<!--DESIGN-->
+<h2>Design decisions</h2>
+<p>Each row below is a choice we made, the alternative we considered, and why we picked what we did. Where a number decided it, the number is given.</p>
+<table>
+<tr><th>Decision</th><th>Alternative</th><th>Why</th></tr>
+<tr><td><b>Store the pitch, not the audio.</b> A recording is a list of 12-bit ADC readings taken at 100 Hz.</td><td>Store the DAC samples themselves at 50 kHz.</td><td>100 numbers per second instead of 50 000, 500 times less memory. Ten seconds of audio at 2 bytes per sample would be 1 MB per key, about twice the RP2350's 520 KB of RAM. Storing pitch also makes the speed-up free (next row).</td></tr>
+<tr><td><b>10× playback by replay rate.</b> Record one reading every 10 ms; replay one every 1 ms.</td><td>Record audio and play it back faster, or skip samples.</td><td>Stepping through a list of pitches faster plays the same notes in less time. Speeding up audio would also raise every frequency, the way a tape played fast sounds higher. Recording at 100 Hz and replaying at 1 kHz gives exactly the 10× the lab asks for (8 to 10×), with no extra computation.</td></tr>
+<tr><td><b>Record in the 100 Hz ADC thread.</b></td><td>Record in the keypad thread, which already knows which key is held.</td><td>The keypad thread runs every 30 ms (33 Hz). Recording there would store a third of the readings the lab asks for (about 100 Hz). The keypad thread only sets flags (<code>recording</code>, <code>record_key</code>); the ADC thread, which already runs at 100 Hz, does the storing.</td></tr>
+<tr><td><b>A mode gate on the potentiometer.</b> The ADC thread writes the pitch only <code>if (!playing)</code>.</td><td>Let both threads write the pitch.</td><td>Without the gate, the ADC thread (every 10 ms) and the playback thread (every 1 ms) both set <code>phase_incr_main</code>, and the slider wins one write in eleven. Playback then sounds partly like the slider.</td></tr>
+<tr><td><b><code>uint16_t</code> storage.</b></td><td>Store the 32-bit phase increment.</td><td>ADC readings are 0 to 4095 and fit in 16 bits, half the memory. The table is also easy to read while debugging (<code>3400</code> instead of <code>292057776</code>). Suggested on the course forum by Dennis Bui.</td></tr>
+<tr><td><b>1000 samples per key</b> (10 s of recording, 1 s of playback), 20 KB in total.</td><td>As large as the chip allows.</td><td>Bruce Land suggested on the forum that we find out how large an array would fit. We built the code at increasing sizes: 25 000 samples per key (250 s) linked and 26 000 did not ("will not fit in region"). A cardinal's phrase is under a second at playback speed, so 1000 is far more than we need and leaves almost all of the RAM for the stack.</td></tr>
+<tr><td><b>Arrays sized 10, slot 0 unused.</b></td><td>Size 9 and subtract 1 from the key number.</td><td>Index N holds key N, so there is no subtraction to get wrong. Our first version sized the arrays [9] and wrote past the end on key 9 (bug 2).</td></tr>
+<tr><td><b><code>*</code> arms one recording.</b> The next key 1 to 9 records while held; releasing it stops the recording and disarms.</td><td><code>*</code> toggles a record mode that stays on.</td><td>Hunter Adams said on the forum that he found the device easier to use when it defaults to not recording. Our first version toggled a mode and cleared every recording on entry, so recordings could not survive for compose mode.</td></tr>
+<tr><td><b>Compose mode stores key numbers.</b> A phrase is up to 10 keys, e.g. {1, 3, 1}.</td><td>Record the composed sound as a new recording.</td><td>Ten integers instead of up to 10 000 samples. A phrase also stays up to date if one of its keys is re-recorded.</td></tr>
+<tr><td><b>Mute to mid-scale.</b> With the tone off, the ISR keeps writing 2048.</td><td>Write 0, or stop the interrupt.</td><td>The sine is centred on 2048 (1.024 V). Stopping at 0 V makes a 1 V step, heard as a pop. Stopping at mid-scale does not. The ISR keeps running either way, so ISR timing does not depend on the tone.</td></tr>
+<tr><td><b>No floating point in the ISR.</b></td><td>Compute the frequency inside the ISR.</td><td>The ISR only adds, shifts, looks up a table and writes SPI. <code>adc_to_phase_incr()</code> uses <code>float</code>, but it runs at most 1000 times a second in a thread, not 50 000 times in the ISR.</td></tr>
+<tr><td><b>One conversion function.</b></td><td>Convert in each place that needs it.</td><td><code>adc_to_phase_incr()</code> is used by both the live slider and playback, so the two cannot disagree. Before this, the conversion was written out twice. When we fixed the range in one place, the other would have broken (bugs 5 and 6).</td></tr>
+</table>
+
+<!--TESTING-->
+<h2>Testing methods</h2>
+
+<h3>How we tested: one change at a time</h3>
+<p>Every new piece was tested on its own before being joined to anything else, and the combined system was tested again after each join. When something broke, the last change was the only thing that could have broken it. The order was:</p>
+<ol>
+<li>Flashed a pre-built <code>.uf2</code> before wiring anything, to prove the laptop, cable and board worked. From then on, any failure had to be our wiring or our code.</li>
+<li>Wired the MCP4822 (power and ground first, checked twice, then the three SPI lines, then LDAC to ground) and ran the unmodified DDS demo. We checked the 800 Hz sine on VOUTA with the scope, then listened through the jack.</li>
+<li>Moved the output to channel B by changing bit 15 of the DAC command word, and checked it on the scope at VOUTB.</li>
+<li>Wired the potentiometer and ran the course ADC demo alone, watching readings over the full travel on the serial terminal.</li>
+<li>Merged the ADC reading into the DDS program, so the slider sets the pitch.</li>
+<li>Wired the keypad with its four 330 Ω row resistors and ran the keypad demo alone, pressing all twelve keys and checking each printed index (0 to 9, 10 for <code>*</code>, 11 for <code>#</code>, −1 for none).</li>
+<li>Copied the keypad scan into our program and checked that key numbers still printed while the tone played. Only then did we add the debounce state machine, record mode, playback, and finally compose mode.</li>
+</ol>
+
+<h3>How each requirement was verified</h3>
+<table>
+<tr><th>Requirement</th><th>Test</th><th>Result</th></tr>
+<tr><td>DAC produces a sine on channel B</td><td>Scope on VOUTB; listen through the jack.</td><td>Checked off week 1. <span class="todo">[scope reading: ___ V p-p]</span></td></tr>
+<tr><td>Slider sets 0 to about 10 kHz</td><td>Scope at the ends of the travel; measured frequency against expected at several positions (Results, Accuracy).</td><td>Pass: 35.7 Hz to 9992 Hz measured, all six positions within 0.5 % of the expected pitch (Table 3, Fig. 7).</td></tr>
+<tr><td>Boots in tone-generator mode</td><td>Power up; tone plays without pressing anything.</td><td>Pass: <code>tone</code> starts <code>true</code>.</td></tr>
+<tr><td>Key 0 toggles the tone, one toggle per press</td><td>Press 0 repeatedly with the serial log open: one <code>tone on</code>/<code>tone off</code> line per press.</td><td>Pass, with one exception: after a key bounce the debounce machine can stick (see Known issues). Seen twice in 90 minutes of logging.</td></tr>
+<tr><td>Hold a key to record; release stops</td><td><code>*</code>, then hold a key while sweeping the slider. On release the log prints the sample count; the measurement build also prints how long the key was held.</td><td>Pass: held 4.532 s → 450 samples; held 1.830 s → 182 samples (Table 4).</td></tr>
+<tr><td>Same key plays back at 8 to 10× speed</td><td>Measurement build: timestamp at the start and end of each playback, compared with the hold time.</td><td>Pass: 9.99× and 9.95× (Table 4, Fig. 8).</td></tr>
+<tr><td>Different sound on each key 1 to 9</td><td>Record a different sweep on several keys, then play each one.</td><td><span class="todo">[Pass, keys ___]</span></td></tr>
+<tr><td><code>#</code> composes and replays a sequence</td><td><code>#</code>, several keys, <code>#</code>; the log prints each key added; listen for the keys in order.</td><td>Checked off week 3, including a sequence the TA chose.</td></tr>
+<tr><td>ISR time</td><td>GPIO 2 on the scope; cycle counter in the measurement build.</td><td>Pass: 2.56 µs every 20.000 µs on the scope (12.8 %); 2.33 µs by cycle counter (Table 2, Fig. 6).</td></tr>
+<tr><td>Demo</td><td>Imitate the handout's Fig. 2 and replay a TA's sequence without resetting.</td><td>Passed at the week 3 checkoff.</td></tr>
+</table>
+
+<h3>What went wrong and how we found it</h3>
+<p><b>The slider only reached 4 kHz.</b> Our first ADC integration wrote <code>phase_incr_main = (adc_val*two32)/Fs</code>, which uses the ADC reading (0 to 4095) directly as a frequency in hertz. The slider therefore covered 0 to 4095 Hz, not the 0 to 10 kHz the checkpoint asks for, and a cardinal's sweeps (about 2 to 7 kHz) could not be reached. It sounded reasonable, so nobody noticed until the code review after week 2. The fix was <code>adc_to_phase_incr()</code>, which scales the reading by 10 000/4095 first. Lesson: check each checkpoint's number when you integrate, not a week later.</p>
+<p><b>Record and playback behaved randomly.</b> The flag that said whether a key had a recording was a normal local array inside a protothread. Protothreads resume by jumping into a <code>switch</code> statement at the line where they last yielded (the library's <code>LC_RESUME</code> macro is <code>switch(s) { case 0:</code>), so a local variable does not keep its value across a yield. The data was effectively random. We found this by reading the library's macros, and fixed it by keeping all thread state in <code>static</code> or global variables.</p>
+<p><b>Playback sounded like the slider.</b> Both the ADC thread and the playback thread wrote the pitch, with nothing deciding which one should win. The fix is the mode gate described under Design decisions.</p>
+<p><b>Recordings disappeared.</b> Our first record mode cleared every key's recording when it was switched on, so going into record mode for key 3 erased key 1. Now only the key being recorded is cleared.</p>
+<p class="todo">[Add the problems WE hit at the bench during the three lab weeks, in the same form: what we saw, which tool showed it, the cause, and the fix.]</p>
+<p><b>Rebuilding the board for this report.</b> After the checkoffs we rebuilt the circuit on a fresh breadboard to take the measurements in Results. It did not work first time, and finding out why is a good example of testing one part at a time. We first flashed a measurement build (Results, Method) that prints over USB every time the keypad's raw 7-bit scan code changes, plus the ADC reading and a second ADC channel (GPIO 27) that we could touch to any point on the board with a jumper as a simple voltmeter.</p>
+<table>
+<tr><th>What we saw</th><th>How we found the cause</th><th>Cause</th><th>Fix</th></tr>
+<tr><td>No sound at all</td><td>The ISR counters showed 50 000 interrupts per second, all writing to the DAC, so the code was fine. The jumper on DAC pin 6 read a sine from 0.01 V to 2.11 V, so the DAC was fine.</td><td>Two things at once: VOUTB reached only one of the jack's two back pins (tip or ring, not both), and during the keypad tests key 0 had muted the tone.</td><td>Jack wired from its datasheet [3]: pin 1 (sleeve) to ground, pins 2 and 3 (tip and ring) both to VOUTB; key 0 to unmute</td></tr>
+<tr><td>No key registered</td><td>No raw scan code ever changed.</td><td>The column wires did not reach the keypad's pins. <span class="todo">[Check: was it the centre gap?]</span></td><td><span class="todo">[what we changed]</span></td></tr>
+<tr><td>4, 5, 6 read as 1, 2, 3 or as invalid codes</td><td>The raw code for 4 was <code>0x6c</code>: the low four bits (the rows) showed rows 1 and 2 both low while only row 1 was being driven.</td><td>The row 1 and row 2 resistor legs were bent over and touching.</td><td>Straightened the legs</td></tr>
+<tr><td><code>*</code>, <code>0</code>, <code>#</code> never registered; 8 and 9 sometimes read with rows 3 and 4 both low (<code>0x53</code>, <code>0x33</code>)</td><td>Same raw codes</td><td>The row 4 wire was not in its own resistor's strip and was brushing the row 3 resistor.</td><td>Moved it one column</td></tr>
+<tr><td>Slider stuck near 0 for 95 % of its travel, then jumped to about 3000 in the last few millimetres</td><td>A slow 10 s sweep logged 13 → 38 → 80 → 348 → 3110. That shape means something of roughly 75 Ω was loading the wiper to ground. Unplugging the jack changed nothing, so the problem was at the slider.</td><td>The slider's wiring. On this part pins 1 and 2 are at one end and pin 3 is at the other, and the wiper is pin 2 [7], so it is easy to wire the wrong pin as the wiper. <span class="todo">[Check: what exactly was wrong?]</span></td><td>Rewired to the datasheet: pin 1 and pin 3 (the ends) to 3.3 V and ground, pin 2 (wiper) to GPIO 26. The next sweep ran smoothly from 4095 down to 16.</td></tr>
+</table>
+
+<h3>Bugs found by an AI code review</h3>
+<p>After week 2 we asked Claude to review our code (see Use of AI). It found twelve defects. We asked it to fix them and it did, in three commits. The four above came from that review; the full list:</p>
+<table>
+<tr><th>#</th><th>What we saw</th><th>Cause</th><th>Fix</th></tr>
+<tr><td>1</td><td>Record and play behaved randomly</td><td>Non-static local in a protothread</td><td><code>static</code> state</td></tr>
+<tr><td>2</td><td>Memory corruption on key 9</td><td>Arrays sized [9] for keys 1 to 9</td><td>Size 10, index by key number</td></tr>
+<tr><td>3</td><td>Playback sounded like the slider</td><td>Two threads writing the pitch</td><td>Mode gate</td></tr>
+<tr><td>4</td><td>Board booted silent; key 0 did nothing</td><td><code>tone</code> started false; no handler for key 0</td><td>Tone on at boot; key 0 toggles</td></tr>
+<tr><td>5</td><td>Slider only reached 4095 Hz</td><td>ADC reading used as hertz</td><td><code>adc_to_phase_incr()</code></td></tr>
+<tr><td>6</td><td>(Would have broken recordings once 5 was fixed)</td><td>Conversion written in two places</td><td>One shared function</td></tr>
+<tr><td>7</td><td>Pop on mute</td><td>Mute wrote 0 V, not mid-scale</td><td>Write 2048</td></tr>
+<tr><td>8</td><td>Recordings vanished</td><td>Record mode cleared every key</td><td>Clear only the key being recorded</td></tr>
+<tr><td>9</td><td>Playback could not be interrupted</td><td>Loop never re-checked <code>playing</code></td><td>Check it every step</td></tr>
+<tr><td>10</td><td>LED blink meaningless</td><td>Two threads toggled GPIO 25</td><td>Keypad thread only</td></tr>
+<tr><td>11</td><td>176 KB of RAM used for nothing</td><td><code>MAX_SAMPLES</code> was 10 000 (100 s per key)</td><td>1000</td></tr>
+<tr><td>12</td><td>Comments said the opposite of the code</td><td>e.g. "set a row high" above a line driving it low</td><td>Comments corrected</td></tr>
+</table>
+<p>Five of the twelve are the same mistake: one fact stored in two places that then drifted apart. There were two copies of the conversion, two threads owning one pitch, two threads owning one LED, a flag duplicating what the recording length already said, and comments disagreeing with their code.</p>
+
+<h3>Known issues in the submitted code</h3>
+<p>Writing this report, we found two problems in the submitted code that did not show up at the checkoffs:</p>
+<ul>
+<li><b>A misplaced <code>else</code> in the debounce machine.</b> In <code>MAYBE_PRESSED</code>, the <code>else { state = NOT_PRESSED; }</code> that should belong to <code>if (i == possible_key)</code> is attached to the key-action chain instead. If a key reads for only one scan (a bounce), the machine stays in <code>MAYBE_PRESSED</code> and ignores every other key until that key is pressed again. It was never noticed because a real press always lasts more than 30 ms. Fix: move the <code>else</code> out by one level.</li>
+<li><b>Compose playback doesn't set <code>playing</code> or <code>tone</code>.</b> The mode gate doesn't apply during a composed phrase, so the ADC thread still writes the slider's pitch every 10 ms. That is one write in eleven, and it matters only if the slider is far from the recorded pitches. If key 0 has muted the tone, the phrase is silent. Fix: set both flags when <code>#</code> starts playback, and clear <code>playing</code> when it ends.</li>
+</ul>
+
+<!--AI-->
+<h2>Use of AI</h2>
+<p>We used Claude (Anthropic's Claude Code, in the terminal and in VS Code) during the lab and for this report. The full prompt log, with word counts and line counts, is in Appendix B.</p>
+<p><b>What the AI did.</b></p>
+<ul>
+<li><b>Toolchain.</b> It installed the Pico SDK, CMake and Ninja, found that Homebrew's compiler has no C library, and replaced it with Arm's toolchain.</li>
+<li><b>Explanations.</b> It explained concepts we asked about: DDS, SPI and the MCP4822 command word, protothreads, debouncing, matrix keypads and <code>switch</code>/<code>case</code> syntax.</li>
+<li><b>Code review and fixes.</b> After week 2 we asked "what is wrong with my code". Its review found the twelve defects listed under Testing methods, and at our request it fixed them in three commits, adding 77 lines and removing 69. <code>adc_to_phase_incr()</code> is marked <code>BEGIN/END AI-GENERATED CODE</code> in the listing. <span class="todo">[The other AI lines from those commits are not yet marked in Appendix A: mark them or list them here.]</span></li>
+<li><b>Features we did not use.</b> In week 3 it also wrote an amplitude envelope, its own compose mode and playback timing. We wrote our own compose mode and 10× playback instead, and none of the AI's week 3 code is in the submitted program.</li>
+<li><b>This report.</b> Claude drafted the Development setup, Design decisions, Testing methods, Use of AI, Documentation and Results sections from our code, our lab notebook and our commit history. It drew the schematic, block diagram, state machine and key map. It also wrote the measurement build (<code>tools/lab1-measure/</code>) and the scripts that turned our logs and recordings into Tables 2 to 4 and Figures 7 and 8. When we rebuilt the circuit for these measurements, it read the logs while we worked at the board, and identified each wiring fault from the data: the touching row resistors from the raw keypad codes, the slider on the wrong pins from the shape of a sweep, the jack from its datasheet. We did all the wiring, pressing and sliding. <span class="todo">[Say what we rewrote and what we checked.]</span></li>
+</ul>
+<p><b>What we wrote.</b> The ADC integration, the keypad scan, the debounce state machine, record mode, the playback thread, the 10× playback rate and compose mode, plus all of the wiring.</p>
+<p class="todo">[Reflection, 3 to 5 sentences, in our own words: what AI was most useful for, where it was wrong or we had to check it, which of its changes we can explain ourselves, and whether we'd use it the same way next lab.]</p>
+
+<!--DOC-->
+<h2>Documentation</h2>
+<p>Every figure is numbered, captioned and referred to in the text. All drawings were made on a computer.</p>
+<table>
+<tr><th>Figure</th><th>Content</th><th>Section</th></tr>
+<tr><td>1</td><td>Photograph of the breadboard</td><td>Hardware</td></tr>
+<tr><td>2</td><td>Circuit schematic</td><td>Hardware</td></tr>
+<tr><td>3</td><td>Software block diagram: ISR, threads and shared variables</td><td>Software</td></tr>
+<tr><td>4</td><td>Debounce state machine</td><td>Software</td></tr>
+<tr><td>5</td><td>What each key does in each mode</td><td>Software</td></tr>
+<tr><td>6</td><td>ISR time: (a) cycle-counter budget, (b) GPIO 2 on the scope</td><td>Results, Speed</td></tr>
+<tr><td>7</td><td>Frequency error at six slider positions</td><td>Results, Accuracy</td></tr>
+<tr><td>8</td><td>Spectrogram of one swoop, recorded and played back</td><td>Results, Spectrogram</td></tr>
+<tr><td>9</td><td>Oscilloscope: VOUTB at a very low pitch, constant amplitude</td><td>Results, Scope display of a swoop</td></tr>
+<tr><td>10</td><td>Timeline of the debounce bug losing a key press</td><td>Results, Debounce</td></tr>
+</table>
+<p>The full program listing, with comments, is in Appendix A.</p>
+
+<h3>Week by week</h3>
+<table>
+<tr><th>Week</th><th>Software</th><th>Hardware</th><th>How we tested it</th></tr>
+<tr><td>1</td><td>DDS demo running; output moved to DAC channel B; ADC merged in so the slider sets 0 to 10 kHz</td><td>MCP4822 DAC, 3.5 mm jack, reset button, slide potentiometer</td><td>Scope on VOUTA then VOUTB; speaker; ADC demo alone on the serial terminal</td></tr>
+<tr><td>2</td><td>Keypad scan, four-state debounce, key 0 toggle, <code>*</code> record, playback thread; twelve fixes after code review</td><td>3×4 keypad with 330 Ω row resistors; GPIO 2 to the scope</td><td>Keypad demo alone; serial log of every key and mode change; ISR pulse on GPIO 2</td></tr>
+<tr><td>3</td><td>10× playback (record every 10 ms, replay every 1 ms); <code>#</code> compose mode</td><td>No change</td><td>Recorded and replayed sweeps by ear and on the scope; demo: imitation of Fig. 2 and a TA's sequence, without a reset</td></tr>
+</table>
+
+<!--RESULTS-->
+<h2>Results</h2>
+
+<h3>Method</h3>
+<p>All of the numbers below were measured on the finished circuit. To get them onto a laptop without an oscilloscope, we used a <b>measurement build</b>: a copy of our submitted <code>birdsong.c</code>, unchanged except for extra lines marked <code>MEASURE</code>. It turns on USB serial output and:</p>
+<ul>
+<li>reads the Cortex-M33's cycle counter (<code>DWT_CYCCNT</code>, one count per 150 MHz clock) at the start and end of the ISR. This is the same span the GPIO 2 pulse covers, so it is what a scope on GPIO 2 would show, averaged over millions of interrupts instead of one screen.</li>
+<li>timestamps each recording and each playback with <code>time_us_64()</code>.</li>
+<li>prints the ADC reading and the phase increment every 250 ms, and dumps each finished recording.</li>
+</ul>
+<p>The sound was recorded with the laptop's built-in microphone, 48 kHz mono, with the speaker about 20 cm away. Frequencies come from an FFT of each held tone. A Python script aligns the serial log with the audio. The measurement build is in our repository under <code>tools/lab1-measure/</code>, and the scripts that made every table and figure here are beside it. We logged about 90 minutes of normal use in total. The two scope photographs (Figs. 6(b) and 9) were taken at the lab bench on 12 September on a Tektronix TBS1052C.</p>
+
+<h3>Speed</h3>
+<p>At 150 MHz, one 20 µs sample period is 3000 CPU cycles. Everything the ISR does has to fit inside that, and whatever is left is time for the three threads.</p>
+<table>
+<tr><th>Measured (cycle counter)</th><th>Cycles</th><th>Time</th><th>Share of 20 µs</th></tr>
+<tr><td>ISR, tone on (150 286 208 interrupts)</td><td>349.1 mean, 349 min</td><td>2.33 µs</td><td>11.6 %</td></tr>
+<tr><td>ISR, tone off (15 191 169 interrupts)</td><td>339.1 mean, 339 min</td><td>2.26 µs</td><td>11.3 %</td></tr>
+<tr><td>Time between interrupts</td><td>3000.35 mean</td><td>20.002 µs</td><td>so <i>F</i><sub>s</sub> = 49 994 Hz</td></tr>
+<tr><td>Longest ISR seen in a 250 ms window (median / worst)</td><td>733 / 1048</td><td>4.9 / 7.0 µs</td><td>24 % / 35 %</td></tr>
+<tr><td>Longest gap between interrupts in a 250 ms window (median / worst)</td><td>4376 / 5778</td><td>29.2 / 38.5 µs</td><td>one late sample</td></tr>
+</table>
+<p class="cap">Table 2. ISR timing over about 90 minutes of use. The ISR takes 349 cycles every time, to the cycle, leaving 2651 cycles (88 %) of every sample period for the threads.</p>
+<p><b>What costs the time.</b> Muting saves only 10 cycles, which is the phase addition and the table lookup. Most of the ISR is the same with the tone on or off. The SPI transfer alone is 16 bits at 20 MHz = 0.8 µs = 120 cycles, and <code>spi_write16_blocking</code> waits for it to finish. The rest is clearing and re-arming the alarm, the two GPIO writes, and about 20 cycles of the measurement build's own counting code, which a scope on the submitted build would not include. So the SPI wait is about a third of the ISR. Writing the DAC word without waiting (<code>spi_get_hw(SPI_PORT)->dr = DAC_data</code>) would save most of it. We did not need to: 11.6 % already leaves plenty of margin.</p>
+<p><b>The late interrupts.</b> Every 250 ms, at least one interrupt ran up to 7 µs, and at least one arrived up to 18.5 µs late. The most likely cause is the USB serial interrupt, which exists only in the measurement build and can hold off our alarm interrupt. Flash cache misses are another. Because the ISR re-arms the alarm at "now + 20 µs" rather than "last deadline + 20 µs", a late interrupt is never caught up. That is why the average period is 20.002 µs rather than exactly 20, a sample rate 0.012 % low. It is far too small to hear, and it shows up again in the frequency measurements below. The scope confirms this. On the submitted build, which has no USB serial, the scope's frequency counter reads the GPIO 2 pulses as exactly 50.0000 kHz (Fig. 6(b)), not 49.994 kHz.</p>
+<img src="figures/fig_isr_budget.png" width="6">
+<img src="figures/scope_isr_gpio2.jpg" width="5.5">
+<p class="cap">Figure 6. ISR time. (a) Cycle counter, averaged over 150 million interrupts: 349 of every 3000 cycles. (b) GPIO 2 on the scope, submitted build (4 µs/div, 1 V/div): the cursors measure a 2.56 µs pulse, and the trigger counter reads 50.0000 kHz, one pulse every 20.000 µs.</p>
+<p><b>Scope against cycle counter.</b> The scope measures 2.56 µs (12.8 % of the period), and the cycle counter 2.33 µs (11.6 %). The 0.23 µs (35-cycle) difference is larger than the scope's resolution (32 ns per sample at 31.2 MS/s), so it is real. The scope photo is of the submitted code, so the difference is not a code change. We have not pinned down its cause. The cursors were placed by hand, and the two builds lay their code out differently in flash, which can change how long the ISR takes to fetch its instructions. Both measurements agree that the ISR uses about an eighth of each sample period.</p>
+
+<h3>Accuracy</h3>
+<p>We held the slider still at six positions for 4.7 to 7 s each and compared the pitch the code asked for with the pitch the microphone heard. The expected pitch comes from the phase increment the Pico reported (<i>f</i> = <i>N</i> · 50 000 / 2<sup>32</sup>), so it is the pitch our code actually requested, including rounding.</p>
+<table>
+<tr><th>ADC reading (mean ± sd)</th><th>Expected (Hz)</th><th>Measured (Hz)</th><th>Error</th></tr>
+<tr><td>13.3 ± 2.5</td><td>35.82</td><td>35.66</td><td>−0.45 %</td></tr>
+<tr><td>166.2 ± 3.0</td><td>399.36</td><td>400.47</td><td>+0.28 %</td></tr>
+<tr><td>1012.3 ± 3.7</td><td>2471.55</td><td>2472.42</td><td>+0.035 %</td></tr>
+<tr><td>2018.0 ± 6.2</td><td>4932.61</td><td>4933.31</td><td>+0.014 %</td></tr>
+<tr><td>3128.5 ± 10.4</td><td>7638.11</td><td>7644.62</td><td>+0.085 %</td></tr>
+<tr><td>4095.0 ± 0</td><td>9999.69</td><td>9992.15</td><td>−0.075 %</td></tr>
+</table>
+<p class="cap">Table 3. Frequency accuracy at six slider positions.</p>
+<img src="figures/fig_accuracy.png" width="6">
+<p class="cap">Figure 7. Measured minus expected frequency. All six are within 0.5 %; from 2.5 kHz to 10 kHz, within 0.09 %.</p>
+<p><b>Error analysis.</b> Three things contribute, and they explain the pattern in Fig. 7:</p>
+<ol>
+<li><b>ADC noise.</b> Even with the slider still, the reading wanders by a few counts (the ± column), and every count is 2.44 Hz. The pitch therefore hops between neighbouring values ten times a second, and the measurement is an average of those. At 36 Hz, ±2.5 counts is ±17 % of the reading, which is why the lowest point has the largest percentage error. At 10 kHz the reading is pinned at 4095 and does not wander at all.</li>
+<li><b>The real sample rate.</b> The ISR runs at 49 994 Hz, not 50 000 Hz (Speed, above), so every pitch comes out 0.012 % low. That is below the other errors.</li>
+<li><b>The measuring instrument.</b> The laptop's microphone clock is not calibrated, and below about 200 Hz a small speaker hardly produces the fundamental at all. We would trust the 36 Hz and 400 Hz points to within about ±0.5 %, and the others to about ±0.1 %.</li>
+</ol>
+<p><b>Range.</b> The slider covers about 30 Hz (a reading of 11 to 16 at the very end) to 10.0 kHz, meeting the checkpoint's "0 to about 10 kHz". The top of the range is exactly where the design put it: a reading of 4095 asks for 9999.7 Hz.</p>
+<p><b>Output amplitude.</b> With a jumper from DAC pin 6 (VOUTB) to the Pico's second ADC channel (GPIO 27), the DAC output swung from 0.01 V to 2.11 V. The expected swing is 0 to 2.047 V (codes 1 to 4095 at 1× gain). The 3 % excess is within the uncertainty of the Pico's ADC, whose reference is the board's 3.3 V supply. The scope agrees: read by eye from Fig. 9, the sine is about 2.1 V peak to peak (500 mV/div).</p>
+
+<h3>Recording and playback speed</h3>
+<table>
+<tr><th>Recording</th><th>Key held (s)</th><th>Samples stored</th><th>Expected at 100 Hz</th><th>Playback (ms)</th><th>Speed-up</th></tr>
+<tr><td>Key 1, slider still</td><td>4.532</td><td>450</td><td>453</td><td>453.8, 453.6, 453.6</td><td>9.99×</td></tr>
+<tr><td>Key 2, one swoop</td><td>1.830</td><td>182</td><td>183</td><td>184.1, 183.9, 184.0</td><td>9.95×</td></tr>
+</table>
+<p class="cap">Table 4. Recording and playback timing, from the Pico's own microsecond timer. Speed-up = key held ÷ playback.</p>
+<p>Both speed-ups are inside the lab's 8 to 10× and within 0.5 % of our design's 10×. Playback is also very repeatable: three plays of the same key agree to within 0.2 ms.</p>
+<p><b>Why not exactly 10× and 100 Hz.</b> A recording stores 0.7 % fewer samples than the hold time predicts (450 against 453). A playback takes 0.8 % longer than one millisecond per sample (453.7 ms for 450 samples). Both come from the same place: <code>PT_YIELD_usec(10000)</code> and <code>PT_YIELD_usec(1000)</code> wait <i>at least</i> the time asked for, and then the thread still has to wait its turn in the scheduler, so each loop runs a little long. The recording loop averages 10.07 ms and the playback loop 1.008 ms. Since both run slow by about the same fraction, the speed-up comes out almost exactly 10.</p>
+
+<h3>Spectrogram of a swoop</h3>
+<img src="figures/fig_swoop.png" width="6.5">
+<p class="cap">Figure 8. One swoop, recorded by the laptop microphone. (a) While key 2 was held and the slider moved (1.83 s). (b) Played back from key 2 (184 ms). The dashed line is the pitch stored in the recording, converted with the same formula as <code>adc_to_phase_incr()</code>. Note the time axes: seconds in (a), milliseconds in (b). Faint lines above the tone are harmonics.</p>
+<p>Fig. 8 shows the whole system working. In (a), the stored pitch (dashed) sits on the sound the speaker made, so the 100 Hz recording caught the sweep with no visible steps: 396 Hz up to 7067 Hz and back to 906 Hz. In (b), the same shape comes back 9.95 times faster, with <b>the same frequencies</b>. That is the point of storing pitch instead of audio: a tape played ten times faster would also be ten times higher, and this 7 kHz peak would be at 70 kHz. The ridge in (b) is as clean as in (a), so 1 ms steps are too short to hear as separate notes (each step is 50 samples at 50 kHz).</p>
+<p>For comparison, the handout's cardinal (Fig. 2 of the lab page [1]) sweeps between roughly 2 and 7 kHz. Our swoop covers that range and more. <span class="todo">[Optional: record our Fig. 2 imitation from the demo the same way and add it here as Fig. 8(c).]</span></p>
+<p><b>Harmonics.</b> The faint lines above the tone are harmonics. They are easiest to see while the pitch is steady, e.g. at 1.8, 2.7, 3.6 and 4.5 kHz while the tone holds at 0.9 kHz. They are much fainter than the tone itself. Harmonics of a digitally generated sine come mostly from the speaker and from the DAC's steps. We cannot separate the two with a microphone; the scope's FFT on VOUTB could.</p>
+
+<h3>Scope display of a swoop</h3>
+<p>Our submitted code has <b>no amplitude envelope</b>. The tone is on continuously, and a playback changes only its pitch, so a swoop has no amplitude rise or fall of its own. It starts and ends wherever the slider's pitch is. On the scope, a swoop at 5 to 10 ms/div should show a band of constant height (the full 0 to 2.05 V swing) whose cycles bunch up and spread out as the pitch rises and falls. The only way the amplitude changes is key 0, which mutes and unmutes instantly, within one 20 µs sample. That produces a click, and the spectrogram shows it as a vertical line across all frequencies. An envelope with a few milliseconds of linear or raised-cosine ramp would remove it (see Answers to lab questions, Q5). It is the first improvement we would make.</p>
+<img src="figures/scope_dac_lowpitch.jpg" width="5.5">
+<p class="cap">Figure 9. VOUTB on the scope with the slider at the very bottom of its travel (roll mode, 40 ms/div, 500 mV/div, 12 September). The pitch is low enough, about 6 to 8 Hz, to see single cycles. The amplitude stays constant at about 2.1 V peak to peak, while the period shortens from about 156 ms to about 128 ms as the pitch rises.</p>
+<p>Fig. 9 shows the behaviour described above, slowed right down. With no envelope the amplitude never changes, and a change of pitch shows only as the cycles moving closer together. A swoop in the bird range looks the same, just a thousand times faster. <span class="todo">[Optional: replace with a capture of one playback at 20 ms/div, single-shot trigger.]</span></p>
+
+<h3>Debounce: a bug found by the logs</h3>
+<p>The raw scan-code log caught the misplaced <code>else</code> (Testing methods, Known issues) happening twice. At 10:11:26.380 a <code>*</code> press bounced for a single 30 ms scan as the finger lifted. The machine went to <code>MAYBE_PRESSED</code> watching <code>*</code>, and on the next scan, with no key down, it stayed there instead of returning to <code>NOT_PRESSED</code>. Every key pressed in the next ten minutes was scanned correctly and then ignored, until <code>*</code> was pressed again. The second time, a bounce on <code>0</code> caused a <code>#</code> press to be lost. Across 90 minutes that is two failures, so the bug is rare, but when it happens the keypad looks dead. That is the worst kind of bug to meet during a demo.</p>
+<img src="figures/fig_debounce_bug.png" width="6.4">
+<p class="cap">Figure 10. The misplaced <code>else</code> losing a key press, from the serial log at 10:40:11. Top: what the keypad scan read. Bottom: the debounce state, worked out from the code for that sequence of scans. A 30 ms bounce on key 0 leaves the machine in MAYBE_PRESSED; the # press is ignored; the next key 0 press releases it.</p>
+
+<h3>What worked well, what didn't, and what's different about ours</h3>
+<p><b>Worked well.</b></p>
+<ul>
+<li>Pitch accuracy better than 0.1 % over most of the range.</li>
+<li>An ISR that takes the same 349 cycles every time and uses under 12 % of the processor.</li>
+<li>Playback 9.95 to 9.99× faster without changing pitch.</li>
+<li>Recordings that survive mode changes, so compose mode can reuse them.</li>
+<li>All three checkoffs and the demo passed without a reset.</li>
+</ul>
+<p><b>Worked less well.</b></p>
+<ul>
+<li>The debounce bug above.</li>
+<li>Clicks, because there is no envelope.</li>
+<li>Near 10 kHz each cycle has only 5 samples, so the waveform is a staircase. That is a valid reconstruction below Nyquist, but it adds harmonics. <span class="todo">[Check on the scope at the top of the slider.]</span></li>
+<li>Compose playback does not set <code>playing</code>, so the slider can still change the pitch during a phrase.</li>
+<li>There is no feedback on which mode the device is in, except the serial log.</li>
+</ul>
+<p><b>Different about ours.</b></p>
+<ul>
+<li>The speed-up comes from the replay rate (10 ms in, 1 ms out) rather than from resampling, so it costs nothing.</li>
+<li>Recording stops when the key is released, not after a fixed time.</li>
+<li>Arrays are indexed by key number.</li>
+<li>Compose mode stores key numbers, not sound.</li>
+<li>Mute holds the DAC at mid-scale, so muting does not pop.</li>
+</ul>
+<p class="todo">[Add anything else we noticed at the demo.]</p>
+
+
+<h2>References used in these sections</h2>
+<p class="note">Same numbering as the reference list in the earlier draft; [7] is new. Merge into the main report's References.</p>
+<ol>
+<li>V. Hunter Adams, "Synthesizing Birdsong," ECE 4760 Lab 1. vanhunteradams.com/Pico/Birds/Birdsong.html</li>
+<li>Microchip, MCP4802/4812/4822 datasheet. vanhunteradams.com/Pico/Birds/DAC.pdf</li>
+<li>Same Sky (formerly CUI Devices), SJ1-355xNG 3.5 mm audio jack datasheet, rev. 1.07, 2024.</li>
+<li>B. Land, "RP2040 program/reset button." people.ece.cornell.edu/land/courses/ece4760/RP2040/hardware/index_pgm_button.html</li>
+<li>V. Hunter Adams, "Keypad." vanhunteradams.com/Pico/Keypad/Keypad.html</li>
+<li>V. Hunter Adams, RP2040 demo code: Audio/a_Timer_Interrupt_DDS_Demo, ADC/Simple_Demo, Human_Input/Keypad. github.com/vha3/Hunter-Adams-RP2040-Demos</li>
+<li>Adafruit, product 4219, slide potentiometer 10 kΩ, datasheet 4219_C11375.pdf.</li>
+</ol>
+
+</body></html>
