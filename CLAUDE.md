@@ -39,7 +39,7 @@ next, what hasn't been checked on the board).
     ./flash.sh Lab2_Galton          # compile, wait up to 2 min for the board, copy
     ./flash.sh tools/vga-test       # colour stripes + blinking LED, to test a VGA setup
 
-- There's no reset button on the Lab 2 board. To flash: unplug USB, hold
+- To flash: unplug USB, hold
   BOOTSEL, plug back in. The Mac only sees the Pico in that mode: the course
   demos don't enable USB serial, so a running Pico doesn't show up over USB.
 - If you start `flash.sh` in the background, tell the student right away that
@@ -51,14 +51,16 @@ next, what hasn't been checked on the board).
   The course demos are cloned (untracked) at `Hunter-Adams-RP2040-Demos/`;
   `git -C Hunter-Adams-RP2040-Demos pull` to update.
 
-## Lab 2 hardware (as built, fresh breadboard)
+## Lab 2 hardware (final wiring, 2026-10-23; drawing in `notes/lab2-report/figures/fig_breadboard.png`)
 
 | Part | Pico pins |
 | --- | --- |
 | 4760 VGA adapter board (resistors on it) | plugs in beside pins 21–27: HSYNC GP16, VSYNC GP17, GND, L GREEN GP18, H GREEN GP19, BLUE GP20, RED GP21 |
 | Rotary encoder, Bourns PEC11 | A → GP2 (pin 4), B → GP3 (pin 5), C (middle pin) → GND |
-| Encoder push switch | GP4 (pin 6) + GND. Not wired yet; needed in week 3 |
-| MCP4822 DAC (step 6) | CS GP5, SCK GP6, SDI GP7; VOUTB → audio jack |
+| Encoder push switch | GP4 (pin 6) + GND |
+| MCP4822 DAC | CS GP5, SCK GP6, SDI GP7; VDD 3.3 V; LDAC, VSS → GND; **VOUTA** → jack tip (the code writes channel A); VOUTB unused |
+| Audio jack, Same Sky SJ1-3553NG | pin 2 tip ← VOUTA, pin 1 sleeve → GND, pin 3 ring not connected |
+| Reset button (optional) | across RUN (pin 30) and GND (pin 28) |
 | On-board LED | GP25 |
 
 ## The Lab 2 field guide

@@ -1,0 +1,514 @@
+{
+ "load": [
+  {
+   "balls": 1000,
+   "ft_mean": 2818,
+   "ft_max": 2900,
+   "late": 0,
+   "frames": 300,
+   "period_mean": 16768,
+   "period_max": 16768,
+   "core0": 657,
+   "core1": 659,
+   "thunks_per_s": 3461
+  },
+  {
+   "balls": 5000,
+   "ft_mean": 5547,
+   "ft_max": 5659,
+   "late": 0,
+   "frames": 300,
+   "period_mean": 16768,
+   "period_max": 16768,
+   "core0": 3271,
+   "core1": 3277,
+   "thunks_per_s": 17127
+  },
+  {
+   "balls": 10000,
+   "ft_mean": 8846,
+   "ft_max": 9010,
+   "late": 0,
+   "frames": 300,
+   "period_mean": 16768,
+   "period_max": 16768,
+   "core0": 6527,
+   "core1": 6569,
+   "thunks_per_s": 34101
+  },
+  {
+   "balls": 15000,
+   "ft_mean": 12134,
+   "ft_max": 12361,
+   "late": 0,
+   "frames": 300,
+   "period_mean": 16768,
+   "period_max": 16768,
+   "core0": 9800,
+   "core1": 9849,
+   "thunks_per_s": 51283
+  },
+  {
+   "balls": 20000,
+   "ft_mean": 15433,
+   "ft_max": 15688,
+   "late": 0,
+   "frames": 300,
+   "period_mean": 16768,
+   "period_max": 16768,
+   "core0": 13052,
+   "core1": 13135,
+   "thunks_per_s": 68290
+  },
+  {
+   "balls": 21700,
+   "ft_mean": 16507,
+   "ft_max": 16720,
+   "late": 7,
+   "frames": 300,
+   "period_mean": 16768,
+   "period_max": 16768,
+   "core0": 14167,
+   "core1": 14222,
+   "thunks_per_s": 73878
+  }
+ ],
+ "sweep": [
+  {
+   "bounce": 5,
+   "balls_counted": 115907,
+   "sd": 1.608,
+   "tv": 0.2603,
+   "mean": 7.999,
+   "ft_mean": 16771,
+   "ft_max": 16907,
+   "late": 1159,
+   "frames": 1200,
+   "period_max": 16907,
+   "thunks_per_s": 92004
+  },
+  {
+   "bounce": 10,
+   "balls_counted": 127704,
+   "sd": 1.281,
+   "tv": 0.3376,
+   "mean": 7.999,
+   "ft_mean": 16523,
+   "ft_max": 16642,
+   "late": 0,
+   "frames": 1200,
+   "period_max": 16768,
+   "thunks_per_s": 99650
+  },
+  {
+   "bounce": 15,
+   "balls_counted": 116557,
+   "sd": 1.125,
+   "tv": 0.3161,
+   "mean": 7.999,
+   "ft_mean": 16502,
+   "ft_max": 16641,
+   "late": 0,
+   "frames": 1200,
+   "period_max": 16768,
+   "thunks_per_s": 87248
+  },
+  {
+   "bounce": 20,
+   "balls_counted": 100139,
+   "sd": 2.066,
+   "tv": 0.0181,
+   "mean": 8.007,
+   "ft_mean": 16533,
+   "ft_max": 16694,
+   "late": 1,
+   "frames": 1200,
+   "period_max": 16768,
+   "thunks_per_s": 73970
+  },
+  {
+   "bounce": 25,
+   "balls_counted": 102447,
+   "sd": 2.114,
+   "tv": 0.0186,
+   "mean": 7.996,
+   "ft_mean": 16505,
+   "ft_max": 16619,
+   "late": 0,
+   "frames": 1200,
+   "period_max": 16768,
+   "thunks_per_s": 75661
+  },
+  {
+   "bounce": 30,
+   "balls_counted": 108552,
+   "sd": 2.696,
+   "tv": 0.1456,
+   "mean": 8.005,
+   "ft_mean": 16463,
+   "ft_max": 16594,
+   "late": 0,
+   "frames": 1200,
+   "period_max": 16768,
+   "thunks_per_s": 80885
+  },
+  {
+   "bounce": 35,
+   "balls_counted": 109586,
+   "sd": 3.21,
+   "tv": 0.2303,
+   "mean": 7.993,
+   "ft_mean": 16375,
+   "ft_max": 16484,
+   "late": 0,
+   "frames": 1200,
+   "period_max": 16768,
+   "thunks_per_s": 83082
+  },
+  {
+   "bounce": 40,
+   "balls_counted": 119302,
+   "sd": 4.27,
+   "tv": 0.3896,
+   "mean": 7.993,
+   "ft_mean": 16310,
+   "ft_max": 16431,
+   "late": 0,
+   "frames": 1200,
+   "period_max": 16768,
+   "thunks_per_s": 89571
+  },
+  {
+   "bounce": 45,
+   "balls_counted": 122459,
+   "sd": 3.886,
+   "tv": 0.3093,
+   "mean": 7.99,
+   "ft_mean": 16257,
+   "ft_max": 16374,
+   "late": 0,
+   "frames": 1200,
+   "period_max": 16768,
+   "thunks_per_s": 90862
+  },
+  {
+   "bounce": 50,
+   "balls_counted": 128022,
+   "sd": 4.906,
+   "tv": 0.45,
+   "mean": 7.998,
+   "ft_mean": 16163,
+   "ft_max": 16270,
+   "late": 0,
+   "frames": 1200,
+   "period_max": 16768,
+   "thunks_per_s": 90392
+  },
+  {
+   "bounce": 55,
+   "balls_counted": 144542,
+   "sd": 5.721,
+   "tv": 0.5867,
+   "mean": 7.997,
+   "ft_mean": 15926,
+   "ft_max": 16052,
+   "late": 0,
+   "frames": 1200,
+   "period_max": 16768,
+   "thunks_per_s": 86656
+  },
+  {
+   "bounce": 60,
+   "balls_counted": 155049,
+   "sd": 6.031,
+   "tv": 0.6608,
+   "mean": 7.977,
+   "ft_mean": 15811,
+   "ft_max": 15923,
+   "late": 0,
+   "frames": 1200,
+   "period_max": 16768,
+   "thunks_per_s": 85745
+  },
+  {
+   "bounce": 65,
+   "balls_counted": 164603,
+   "sd": 6.267,
+   "tv": 0.704,
+   "mean": 8.005,
+   "ft_mean": 15692,
+   "ft_max": 15796,
+   "late": 0,
+   "frames": 1200,
+   "period_max": 16768,
+   "thunks_per_s": 83542
+  },
+  {
+   "bounce": 70,
+   "balls_counted": 166779,
+   "sd": 6.211,
+   "tv": 0.6985,
+   "mean": 7.988,
+   "ft_mean": 15703,
+   "ft_max": 15814,
+   "late": 0,
+   "frames": 1200,
+   "period_max": 16768,
+   "thunks_per_s": 86631
+  },
+  {
+   "bounce": 75,
+   "balls_counted": 173954,
+   "sd": 6.187,
+   "tv": 0.7131,
+   "mean": 7.981,
+   "ft_mean": 15686,
+   "ft_max": 15808,
+   "late": 0,
+   "frames": 1200,
+   "period_max": 16768,
+   "thunks_per_s": 89000
+  },
+  {
+   "bounce": 80,
+   "balls_counted": 179314,
+   "sd": 6.066,
+   "tv": 0.7273,
+   "mean": 7.991,
+   "ft_mean": 15641,
+   "ft_max": 15769,
+   "late": 0,
+   "frames": 1200,
+   "period_max": 16768,
+   "thunks_per_s": 89646
+  },
+  {
+   "bounce": 85,
+   "balls_counted": 172546,
+   "sd": 5.847,
+   "tv": 0.6942,
+   "mean": 8.009,
+   "ft_mean": 15708,
+   "ft_max": 15851,
+   "late": 0,
+   "frames": 1200,
+   "period_max": 16768,
+   "thunks_per_s": 93552
+  },
+  {
+   "bounce": 90,
+   "balls_counted": 163831,
+   "sd": 5.684,
+   "tv": 0.6617,
+   "mean": 7.967,
+   "ft_mean": 15733,
+   "ft_max": 15855,
+   "late": 0,
+   "frames": 1200,
+   "period_max": 16768,
+   "thunks_per_s": 96956
+  },
+  {
+   "bounce": 95,
+   "balls_counted": 163090,
+   "sd": 5.755,
+   "tv": 0.6635,
+   "mean": 8.067,
+   "ft_mean": 15696,
+   "ft_max": 15819,
+   "late": 0,
+   "frames": 1200,
+   "period_max": 16768,
+   "thunks_per_s": 99873
+  },
+  {
+   "bounce": 100,
+   "balls_counted": 157525,
+   "sd": 5.782,
+   "tv": 0.6904,
+   "mean": 8.029,
+   "ft_mean": 15513,
+   "ft_max": 15641,
+   "late": 0,
+   "frames": 1200,
+   "period_max": 16768,
+   "thunks_per_s": 94509
+  }
+ ],
+ "long": {
+  "balls": 302382,
+  "mean": 7.994,
+  "sd": 2.069,
+  "tv": 0.0179,
+  "hist": [
+   60,
+   304,
+   995,
+   3363,
+   8619,
+   19595,
+   36204,
+   51851,
+   60828,
+   53156,
+   34280,
+   19650,
+   8851,
+   3287,
+   946,
+   320,
+   73
+  ],
+  "ft_mean": 16552,
+  "ft_max": 16778,
+  "late": 107,
+  "frames": 3600,
+  "period_mean": 16767,
+  "period_max": 16778,
+  "thunks_per_s": 73911
+ },
+ "sim_sweep": [
+  {
+   "bounce": 5,
+   "balls": 294243,
+   "mean": 8.0,
+   "sd": 1.599,
+   "tv": 0.2613
+  },
+  {
+   "bounce": 10,
+   "balls": 325619,
+   "mean": 8.006,
+   "sd": 1.275,
+   "tv": 0.3396
+  },
+  {
+   "bounce": 15,
+   "balls": 296049,
+   "mean": 7.999,
+   "sd": 1.124,
+   "tv": 0.3162
+  },
+  {
+   "bounce": 20,
+   "balls": 254679,
+   "mean": 8.003,
+   "sd": 2.068,
+   "tv": 0.0188
+  },
+  {
+   "bounce": 25,
+   "balls": 259804,
+   "mean": 8.0,
+   "sd": 2.115,
+   "tv": 0.0188
+  },
+  {
+   "bounce": 30,
+   "balls": 275409,
+   "mean": 8.001,
+   "sd": 2.703,
+   "tv": 0.1477
+  },
+  {
+   "bounce": 35,
+   "balls": 279067,
+   "mean": 7.995,
+   "sd": 3.217,
+   "tv": 0.2289
+  },
+  {
+   "bounce": 40,
+   "balls": 304240,
+   "mean": 7.994,
+   "sd": 4.288,
+   "tv": 0.3898
+  },
+  {
+   "bounce": 45,
+   "balls": 312758,
+   "mean": 7.998,
+   "sd": 3.905,
+   "tv": 0.3096
+  },
+  {
+   "bounce": 50,
+   "balls": 327673,
+   "mean": 8.014,
+   "sd": 4.942,
+   "tv": 0.4565
+  },
+  {
+   "bounce": 55,
+   "balls": 371248,
+   "mean": 7.996,
+   "sd": 5.744,
+   "tv": 0.5907
+  },
+  {
+   "bounce": 60,
+   "balls": 399592,
+   "mean": 8.014,
+   "sd": 6.06,
+   "tv": 0.6656
+  },
+  {
+   "bounce": 65,
+   "balls": 425610,
+   "mean": 8.02,
+   "sd": 6.294,
+   "tv": 0.7095
+  },
+  {
+   "bounce": 70,
+   "balls": 430511,
+   "mean": 8.017,
+   "sd": 6.237,
+   "tv": 0.7045
+  },
+  {
+   "bounce": 75,
+   "balls": 450610,
+   "mean": 8.01,
+   "sd": 6.213,
+   "tv": 0.7175
+  },
+  {
+   "bounce": 80,
+   "balls": 465012,
+   "mean": 8.022,
+   "sd": 6.079,
+   "tv": 0.73
+  },
+  {
+   "bounce": 85,
+   "balls": 447265,
+   "mean": 8.022,
+   "sd": 5.86,
+   "tv": 0.698
+  },
+  {
+   "bounce": 90,
+   "balls": 425054,
+   "mean": 8.018,
+   "sd": 5.704,
+   "tv": 0.6659
+  },
+  {
+   "bounce": 95,
+   "balls": 422001,
+   "mean": 8.043,
+   "sd": 5.771,
+   "tv": 0.6663
+  },
+  {
+   "bounce": 100,
+   "balls": 409093,
+   "mean": 8.062,
+   "sd": 5.78,
+   "tv": 0.6912
+  }
+ ],
+ "fit_fixed_us": 2208.3,
+ "fit_per_ball_us": 0.6607
+}

@@ -27,9 +27,9 @@ A fresh breadboard; nothing is carried over from Lab 1.
 | 4760 VGA Adapter Board (V. Hunter Adams) | its 7-pin header sits one hole above Pico pins 27 → 21, in the same numbered strips | order left to right: RED, BLUE, H GREEN, L GREEN, GND, VSYNC, HSYNC = GP21, GP20, GP19, GP18, GND, GP17, GP16. The four colour resistors are on the adapter; values ___ |
 | VGA cable | adapter → monitor | |
 | Rotary encoder, Bourns PEC11 | A → GP2 (pin 4), B → GP3 (pin 5), C → GND | as in the group's encoder code; part number ___; not yet pushed into the breadboard (wires on its legs) |
-| Encoder push switch | → GP4 (pin 6) and GND | not wired yet; needed for week 3 |
-| MCP4822 DAC + audio jack | GP5/6/7 → CS/SCK/SDI, VOUTB → jack | added at step 6 |
-| Reset button | none | flash with BOOTSEL held while plugging in USB |
+| Encoder push switch | → GP4 (pin 6) and GND | wired (final) |
+| MCP4822 DAC + audio jack (Same Sky SJ1-3553NG) | GP5/6/7 → CS/SCK/SDI; VOUTA (pin 8) → jack tip (pin 2), sleeve (pin 1) → GND, ring not connected; LDAC, VSS → GND; VDD 3.3 V | final wiring 2026-10-23 (`notes/lab2-report/figures/fig_breadboard.png`) |
+| Reset button (optional) | across RUN (pin 30) and GND (pin 28) | press = restart; flashing still needs BOOTSEL held while plugging in USB |
 
 ---
 
@@ -79,6 +79,42 @@ fast): ___
 
 ---
 
+### Final code, USB test build (2026-10-13)
+
+Read over USB serial from the board (test build of the final code with
+USB stdio on; USB needs ~2.4 KB of RAM, so this build has MAX_BALLS 21500,
+not 21700). Bounciness 0.35, no screen connected.
+
+- 21,500 balls: frame 16,352-16,494 us (budget 16,667), late frames 0
+  over ~30 s. Core 0 ~13,950-14,100 us, core 1 ~13,900-14,130 us.
+- Histogram after 119,116 balls: 1361 1550 2592 4193 6923 9754 11960 14163
+  14723 13640 12236 9408 6680 4608 2460 1421 1444 (peak in the middle bin).
+- RAM: 520,688 bytes static (balls 430,000).
+- Final build (21,700 balls, no USB) not yet measured: ___ (frame time / LED)
+
+Simulator check (tools/galton-sim): old and cleaned-up code give identical
+ball counts, histograms and thunk counts for the same inputs.
+
+### Final code, automatic bench run over USB (2026-10-13, 12:08-12:19)
+
+Test copy of the final code (group repo `main`, 8e6eaad) with USB serial and an
+automatic test plan; physics/drawing/sound unchanged. To make room for USB at
+21,700 balls: no heap, smaller USB buffers, peg/histogram arrays (680 B) in
+scratch RAM. Raw log: `notes/lab2-report/data/bench_board.txt`.
+
+- Frame period (time between frame starts): 16,768 us (59.64 Hz), every run
+  except bounciness 0.05.
+- Bounciness 0.20, mean / worst frame compute time (us), late (> 16,667):
+  1,000: 2,818 / 2,900 / 0 · 5,000: 5,547 / 5,659 / 0 · 10,000: 8,846 / 9,010 / 0 ·
+  15,000: 12,134 / 12,361 / 0 · 20,000: 15,433 / 15,688 / 0 ·
+  21,700: 16,507 / 16,720 / 7 of 300. Fit: 2,208 us + 0.661 us per ball.
+- 60 s at 21,700 balls, bounciness 0.20: 302,382 balls, mean 7.994 bins,
+  sd 2.069 bins; frame 16,552 mean / 16,778 worst; 107 of 3,600 late.
+- New-peg hits (playThunk calls): 73,878 per second at 21,700 balls (DAC plays
+  52,643 samples per second).
+- Bounciness sweep at 21,700 (20 s each): best match to the ideal binomial at
+  0.20 and 0.25 (sd 2.07, 2.11); 0.05 overloads (1,159 of 1,200 late).
+
 ## 4. AI use (for the report's prompt log)
 
 Claude (Claude Code) was used on 2026-09-23 for:
@@ -94,3 +130,28 @@ Claude (Claude Code) was used on 2026-09-23 for:
   and the VS Code tasks.
 
 Words exchanged: ___ (take from the session transcript when writing the report)
+
+Claude (Claude Code) was used again on 2026-10-13, on the group repo
+(`RP2350-projects-for-ECE4760`, branch `final-submission`, commit `3e7c33e`):
+
+- Worked out the maximum ball count that fits in RAM by building the code at
+  several values of `MAX_BALLS` (21,862 links, 21,900 does not).
+- Set `MAX_BALLS` to 21700 (the student asked for this value).
+- Reformatted `animation.c` to match the layout of Hunter's Animation_Demo.
+  The logic is the same except: histogram counts use a spinlock instead of
+  `__atomic` builtins, random vx uses `rand()` instead of `get_rand_32()`,
+  and dead code was removed. Checked by a build and by diffing the code with
+  comments and whitespace stripped. Not yet checked on the board: ___
+- Restored Hunter's original whitespace in `VGA/vga16_graphics_v3.c`.
+- Removed `build/` and `works` from the repo; rewrote the READMEs.
+- Code lines added / removed (git diff --stat): ___ (from the commit)
+- Rewrote the comments in `animation.c` and the group's comments in the
+  VGA files, plus both READMEs, in a plainer style (commit after `3e7c33e`
+  on `final-submission`). Hunter's original comments kept word for word.
+  Code checked unchanged (comments-stripped diff, same simulator output).
+- Wrote `tools/galton-sim/` (Mac simulator for the group's code) and a
+  USB-report test build (not part of the submission).
+- 2026-10-13 (afternoon): Claude wrote the USB bench build, the simulator
+  additions, the report figures/plot scripts and the Lab 2 report draft
+  (`notes/lab2-report/`). Report text is AI-drafted and must be cited or
+  rewritten (see the draft's first box).

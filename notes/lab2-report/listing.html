@@ -1,0 +1,1573 @@
+<h3>A.1 animation.c (complete)</h3>
+<pre class="code"><span class="ln">   1</span>  <span class="ai">// ################## BEGIN AI-GENERATED CODE ##################</span>
+<span class="ln">   2</span>  <span>// (whole file: see report section 2.9 and Table A1 for which parts of the logic</span>
+<span class="ln">   3</span>  <span>//  the group wrote and which were AI-generated or AI-modified)</span>
+<span class="ln">   4</span>  <span>/**</span>
+<span class="ln">   5</span>  <span> * Digital Galton Board - ECE 4760 Lab 2</span>
+<span class="ln">   6</span>  <span> * Raspberry Pi Pico 2 (RP2350)</span>
+<span class="ln">   7</span>  <span> *</span>
+<span class="ln">   8</span>  <span> * We started from Hunter Adams&#x27; VGA Animation_Demo (vha3@cornell.edu).</span>
+<span class="ln">   9</span>  <span> * The thunk sound comes from his DMA demo, the core 1 timing through the</span>
+<span class="ln">  10</span>  <span> * FIFO is how his Mandelbrot demo does it, and the spinlock is from his</span>
+<span class="ln">  11</span>  <span> * Multicore DDS demo.</span>
+<span class="ln">  12</span>  <span> *</span>
+<span class="ln">  13</span>  <span> * What it does:</span>
+<span class="ln">  14</span>  <span> *  - 16 rows of pegs (136 pegs total)</span>
+<span class="ln">  15</span>  <span> *  - up to 21700 balls drop from the top. it starts at 21700 and each</span>
+<span class="ln">  16</span>  <span> *    click of the knob changes it by 100</span>
+<span class="ln">  17</span>  <span> *  - runs at 300 MHz (2x overclock) and uses both cores, each core</span>
+<span class="ln">  18</span>  <span> *    moves and draws half of the balls</span>
+<span class="ln">  19</span>  <span> *  - balls start with vy = 0 and a small random vx, then gravity pulls</span>
+<span class="ln">  20</span>  <span> *    them down</span>
+<span class="ln">  21</span>  <span> *  - all the ball math is fixed point (fix15). each ball only gets</span>
+<span class="ln">  22</span>  <span> *    checked against the pegs in the rows right next to it</span>
+<span class="ln">  23</span>  <span> *  - bounce physics from the handout pseudocode, with the Fig. 2 numbers</span>
+<span class="ln">  24</span>  <span> *    except bounciness starts at 0.20 instead of 0.5</span>
+<span class="ln">  25</span>  <span> *  - balls are drawn as 2x2 dots because it&#x27;s way faster than circles,</span>
+<span class="ln">  26</span>  <span> *    but the physics still uses radius 4</span>
+<span class="ln">  27</span>  <span> *  - VGA is 2 colors (1 bit per pixel): black, and whatever color pin</span>
+<span class="ln">  28</span>  <span> *    VGA_COLOR_PIN is set to in vga16_graphics_v3.h. this makes each frame</span>
+<span class="ln">  29</span>  <span> *    buffer 4x smaller, which leaves room in RAM for more balls</span>
+<span class="ln">  30</span>  <span> *  - DMA plays a &quot;thunk&quot; when a ball hits a new peg</span>
+<span class="ln">  31</span>  <span> *  - a ball gets counted and sent back to the top once it gets past the</span>
+<span class="ln">  32</span>  <span> *    bottom row of pegs</span>
+<span class="ln">  33</span>  <span> *  - histogram of where the balls land, scaled to fit the space under</span>
+<span class="ln">  34</span>  <span> *    the board. bar heights get recalculated 10 times a second</span>
+<span class="ln">  35</span>  <span> *  - the knob changes whichever setting is selected (ball count or</span>
+<span class="ln">  36</span>  <span> *    bounciness) and the button switches between them. changing either</span>
+<span class="ln">  37</span>  <span> *    one resets the histogram and the fallen count</span>
+<span class="ln">  38</span>  <span> *  - screen shows both settings (the selected one has a &gt; next to it),</span>
+<span class="ln">  39</span>  <span> *    balls animated, balls fallen since reset, time since boot, how long</span>
+<span class="ln">  40</span>  <span> *    the frame took, how many frames were late, and time on each core</span>
+<span class="ln">  41</span>  <span> *  - the LED on the Pico turns on if a frame takes longer than 16667 us</span>
+<span class="ln">  42</span>  <span> *    (that means we missed 60 fps)</span>
+<span class="ln">  43</span>  <span> *</span>
+<span class="ln">  44</span>  <span> * HARDWARE CONNECTIONS</span>
+<span class="ln">  45</span>  <span> *  - GPIO 2  ---&gt; Rotary encoder A</span>
+<span class="ln">  46</span>  <span> *  - GPIO 3  ---&gt; Rotary encoder B   (encoder C/COM ---&gt; GND)</span>
+<span class="ln">  47</span>  <span> *  - GPIO 4  ---&gt; Encoder switch     (other switch pin ---&gt; GND)</span>
+<span class="ln">  48</span>  <span> *  - GPIO 5  ---&gt; DAC CS</span>
+<span class="ln">  49</span>  <span> *  - GPIO 6  ---&gt; DAC SCK</span>
+<span class="ln">  50</span>  <span> *  - GPIO 7  ---&gt; DAC SDI (MOSI)</span>
+<span class="ln">  51</span>  <span> *  - GPIO 16 ---&gt; VGA Hsync</span>
+<span class="ln">  52</span>  <span> *  - GPIO 17 ---&gt; VGA Vsync</span>
+<span class="ln">  53</span>  <span> *  - GPIO 18 ---&gt; VGA Green lo-bit --&gt; 470 ohm resistor --&gt; VGA_Green</span>
+<span class="ln">  54</span>  <span> *  - GPIO 19 ---&gt; VGA Green hi_bit --&gt; 330 ohm resistor --&gt; VGA_Green</span>
+<span class="ln">  55</span>  <span> *  - GPIO 20 ---&gt; 330 ohm resistor ---&gt; VGA-Blue</span>
+<span class="ln">  56</span>  <span> *  - GPIO 21 ---&gt; 330 ohm resistor ---&gt; VGA-Red</span>
+<span class="ln">  57</span>  <span> *  - RP2350 GND ---&gt; VGA-GND</span>
+<span class="ln">  58</span>  <span> *</span>
+<span class="ln">  59</span>  <span> * RESOURCES USED</span>
+<span class="ln">  60</span>  <span> *  - PIO state machines 0, 1, and 2 on PIO instance 0 (VGA)</span>
+<span class="ln">  61</span>  <span> *  - DMA channels: 2 for VGA, 1 for sound (claim mechanism)</span>
+<span class="ln">  62</span>  <span> *  - DMA timer 0 (sound sample rate)</span>
+<span class="ln">  63</span>  <span> *  - SPI0 (DAC)</span>
+<span class="ln">  64</span>  <span> *  - 2 hardware spinlocks (sound, histogram)</span>
+<span class="ln">  65</span>  <span> *  - 2 x 38.4 kBytes of RAM for the VGA buffers, plus 20 bytes per</span>
+<span class="ln">  66</span>  <span> *    ball (434 kBytes for 21700 balls)</span>
+<span class="ln">  67</span>  <span> */</span>
+<span class="ln">  68</span>  <span></span>
+<span class="ln">  69</span>  <span>// Include the VGA grahics library</span>
+<span class="ln">  70</span>  <span>#include &quot;VGA/vga16_graphics_v3.h&quot;</span>
+<span class="ln">  71</span>  <span>// Include standard libraries</span>
+<span class="ln">  72</span>  <span>#include &lt;stdio.h&gt;</span>
+<span class="ln">  73</span>  <span>#include &lt;stdlib.h&gt;</span>
+<span class="ln">  74</span>  <span>#include &lt;stdint.h&gt;</span>
+<span class="ln">  75</span>  <span>#include &lt;stdbool.h&gt;</span>
+<span class="ln">  76</span>  <span>#include &lt;math.h&gt;</span>
+<span class="ln">  77</span>  <span>#include &lt;string.h&gt;</span>
+<span class="ln">  78</span>  <span>// Include Pico libraries</span>
+<span class="ln">  79</span>  <span>#include &quot;pico/stdlib.h&quot;</span>
+<span class="ln">  80</span>  <span>#include &quot;pico/multicore.h&quot;</span>
+<span class="ln">  81</span>  <span>// Include hardware libraries</span>
+<span class="ln">  82</span>  <span>#include &quot;hardware/gpio.h&quot;</span>
+<span class="ln">  83</span>  <span>#include &quot;hardware/clocks.h&quot;</span>
+<span class="ln">  84</span>  <span>#include &quot;hardware/dma.h&quot;</span>
+<span class="ln">  85</span>  <span>#include &quot;hardware/spi.h&quot;</span>
+<span class="ln">  86</span>  <span>#include &quot;hardware/sync.h&quot;</span>
+<span class="ln">  87</span>  <span>#include &quot;hardware/vreg.h&quot;</span>
+<span class="ln">  88</span>  <span>#include &quot;hardware/structs/qmi.h&quot;</span>
+<span class="ln">  89</span>  <span>#include &quot;hardware/structs/ioqspi.h&quot;</span>
+<span class="ln">  90</span>  <span>// Include protothreads</span>
+<span class="ln">  91</span>  <span>#include &quot;pt_cornell_rp2040_v1_4.h&quot;</span>
+<span class="ln">  92</span>  <span></span>
+<span class="ln">  93</span>  <span>// === the fixed point macros ========================================</span>
+<span class="ln">  94</span>  <span>typedef signed int fix15 ;</span>
+<span class="ln">  95</span>  <span>#define multfix15(a,b) ((fix15)((((signed long long)(a))*((signed long long)(b)))&gt;&gt;15))</span>
+<span class="ln">  96</span>  <span>#define float2fix15(a) ((fix15)((a)*32768.0)) // 2^15</span>
+<span class="ln">  97</span>  <span>#define fix2float15(a) ((float)(a)/32768.0)</span>
+<span class="ln">  98</span>  <span>#define absfix15(a) abs(a)</span>
+<span class="ln">  99</span>  <span>#define int2fix15(a) ((fix15)((a) &lt;&lt; 15))</span>
+<span class="ln"> 100</span>  <span>#define fix2int15(a) ((int)((a) &gt;&gt; 15))</span>
+<span class="ln"> 101</span>  <span>#define divfix(a,b) ((fix15)((((signed long long)(a)) &lt;&lt; 15) / (b)))</span>
+<span class="ln"> 102</span>  <span></span>
+<span class="ln"> 103</span>  <span></span>
+<span class="ln"> 104</span>  <span>// ==================================================</span>
+<span class="ln"> 105</span>  <span>// === rotary encoder</span>
+<span class="ln"> 106</span>  <span>// ==================================================</span>
+<span class="ln"> 107</span>  <span>#define ENCODER_A 2</span>
+<span class="ln"> 108</span>  <span>#define ENCODER_B 3</span>
+<span class="ln"> 109</span>  <span></span>
+<span class="ln"> 110</span>  <span>// the interrupt just counts clicks into encoder_delta (+1 for clockwise,</span>
+<span class="ln"> 111</span>  <span>// -1 for counterclockwise). once per frame the animation thread takes</span>
+<span class="ln"> 112</span>  <span>// those clicks and applies them to whatever setting is selected (see</span>
+<span class="ln"> 113</span>  <span>// applyEncoderClicks), so the interrupt doesn&#x27;t care what mode we&#x27;re in</span>
+<span class="ln"> 114</span>  <span></span>
+<span class="ln"> 115</span>  <span>// every ball needs 20 bytes of RAM (x, y, vx, vy, last_peg are 4 bytes</span>
+<span class="ln"> 116</span>  <span>// each). 21700 balls is 434 KB, and with the two 38.4 KB VGA buffers</span>
+<span class="ln"> 117</span>  <span>// that&#x27;s pretty much all of the 512 KB of main RAM. we tried building</span>
+<span class="ln"> 118</span>  <span>// with more: 21800 still fits but 21900 gives &quot;region RAM overflowed&quot;</span>
+<span class="ln"> 119</span>  <span>//</span>
+<span class="ln"> 120</span>  <span>// one click changes the count by BALL_STEP so you don&#x27;t have to turn</span>
+<span class="ln"> 121</span>  <span>// the knob 21700 times. we start at the max</span>
+<span class="ln"> 122</span>  <span>#define BALL_STEP    100</span>
+<span class="ln"> 123</span>  <span>#define MIN_BALLS    BALL_STEP</span>
+<span class="ln"> 124</span>  <span>#define MAX_BALLS    21700</span>
+<span class="ln"> 125</span>  <span>#define START_BALLS  MAX_BALLS</span>
+<span class="ln"> 126</span>  <span></span>
+<span class="ln"> 127</span>  <span>volatile int encoder_delta = 0 ;</span>
+<span class="ln"> 128</span>  <span>volatile uint32_t last_encoder_time = 0 ;</span>
+<span class="ln"> 129</span>  <span></span>
+<span class="ln"> 130</span>  <span>// runs on the falling edge of A</span>
+<span class="ln"> 131</span>  <span>void encoder_callback(uint gpio, uint32_t events)</span>
+<span class="ln"> 132</span>  <span>{</span>
+<span class="ln"> 133</span>  <span>    uint32_t current_time = time_us_32() ;</span>
+<span class="ln"> 134</span>  <span></span>
+<span class="ln"> 135</span>  <span>    // debounce: ignore edges less than 3 ms apart</span>
+<span class="ln"> 136</span>  <span>    if ((current_time - last_encoder_time) &lt; 3000) return ;</span>
+<span class="ln"> 137</span>  <span>    last_encoder_time = current_time ;</span>
+<span class="ln"> 138</span>  <span></span>
+<span class="ln"> 139</span>  <span>    // when A falls, B tells us the direction:</span>
+<span class="ln"> 140</span>  <span>    // B high = clockwise, B low = counterclockwise</span>
+<span class="ln"> 141</span>  <span>    if (gpio_get(ENCODER_B)) encoder_delta++ ;</span>
+<span class="ln"> 142</span>  <span>    else encoder_delta-- ;</span>
+<span class="ln"> 143</span>  <span>}</span>
+<span class="ln"> 144</span>  <span></span>
+<span class="ln"> 145</span>  <span></span>
+<span class="ln"> 146</span>  <span>// ==================================================</span>
+<span class="ln"> 147</span>  <span>// === encoder push button + LED</span>
+<span class="ln"> 148</span>  <span>// ==================================================</span>
+<span class="ln"> 149</span>  <span>// the button is the switch built into the encoder. one side goes to</span>
+<span class="ln"> 150</span>  <span>// GP4 and the other to GND. we use the internal pull-up so pressed = LOW</span>
+<span class="ln"> 151</span>  <span>// the LED is the one on the Pico (GP25). it turns on when we miss 60 fps</span>
+<span class="ln"> 152</span>  <span>#define BUTTON_PIN 4</span>
+<span class="ln"> 153</span>  <span>#define LED_PIN    PICO_DEFAULT_LED_PIN</span>
+<span class="ln"> 154</span>  <span></span>
+<span class="ln"> 155</span>  <span>// one late frame only lasts 16 ms which is too fast to see, so we keep</span>
+<span class="ln"> 156</span>  <span>// the LED on for 30 frames (half a second) after a late frame</span>
+<span class="ln"> 157</span>  <span>#define LED_HOLD_FRAMES 30</span>
+<span class="ln"> 158</span>  <span></span>
+<span class="ln"> 159</span>  <span>// how long one frame is at 60 fps, in us</span>
+<span class="ln"> 160</span>  <span>#define FRAME_BUDGET_US 16667</span>
+<span class="ln"> 161</span>  <span></span>
+<span class="ln"> 162</span>  <span></span>
+<span class="ln"> 163</span>  <span>// ==================================================</span>
+<span class="ln"> 164</span>  <span>// === SPI DAC (from Hunter&#x27;s DMA demo)</span>
+<span class="ln"> 165</span>  <span>// ==================================================</span>
+<span class="ln"> 166</span>  <span>#define PIN_CS   5</span>
+<span class="ln"> 167</span>  <span>#define PIN_SCK  6</span>
+<span class="ln"> 168</span>  <span>#define PIN_MOSI 7</span>
+<span class="ln"> 169</span>  <span>#define SPI_PORT spi0</span>
+<span class="ln"> 170</span>  <span></span>
+<span class="ln"> 171</span>  <span>// A-channel, 1x, active</span>
+<span class="ln"> 172</span>  <span>#define DAC_config_chan_A 0b0011000000000000</span>
+<span class="ln"> 173</span>  <span></span>
+<span class="ln"> 174</span>  <span></span>
+<span class="ln"> 175</span>  <span>// ==================================================</span>
+<span class="ln"> 176</span>  <span>// === thunk sound</span>
+<span class="ln"> 177</span>  <span>// ==================================================</span>
+<span class="ln"> 178</span>  <span>// Hunter&#x27;s DMA demo plays one period of a sine wave (256 samples) over</span>
+<span class="ln"> 179</span>  <span>// and over. for the thunk we made a longer wave that fades out, and we</span>
+<span class="ln"> 180</span>  <span>// only play it once each time a ball hits a peg</span>
+<span class="ln"> 181</span>  <span>#define SOUND_SAMPLES 2048</span>
+<span class="ln"> 182</span>  <span></span>
+<span class="ln"> 183</span>  <span>// DAC samples per second. the DMA demo set the timer to 0x17/0xffff of</span>
+<span class="ln"> 184</span>  <span>// the clock, which is 52.6 kHz at 150 MHz. initAudio figures it out from</span>
+<span class="ln"> 185</span>  <span>// the actual clock instead so the pitch stays the same when we overclock</span>
+<span class="ln"> 186</span>  <span>#define SOUND_SAMPLE_RATE 52643</span>
+<span class="ln"> 187</span>  <span></span>
+<span class="ln"> 188</span>  <span>// the values DMA sends straight to the DAC</span>
+<span class="ln"> 189</span>  <span>unsigned short sound_buffer[SOUND_SAMPLES] ;</span>
+<span class="ln"> 190</span>  <span></span>
+<span class="ln"> 191</span>  <span>// the DMA channel for the sound</span>
+<span class="ln"> 192</span>  <span>int audio_dma_chan ;</span>
+<span class="ln"> 193</span>  <span></span>
+<span class="ln"> 194</span>  <span>// spinlock for playThunk, since both cores call it</span>
+<span class="ln"> 195</span>  <span>spin_lock_t *thunk_lock ;</span>
+<span class="ln"> 196</span>  <span></span>
+<span class="ln"> 197</span>  <span>// fills sound_buffer with the thunk</span>
+<span class="ln"> 198</span>  <span>void buildSoundBuffer()</span>
+<span class="ln"> 199</span>  <span>{</span>
+<span class="ln"> 200</span>  <span>    for (int i = 0; i &lt; SOUND_SAMPLES; i++) {</span>
+<span class="ln"> 201</span>  <span>        // envelope goes from 1 down to 0 across the buffer so the</span>
+<span class="ln"> 202</span>  <span>        // sound dies away instead of being a flat beep</span>
+<span class="ln"> 203</span>  <span>        float envelope = 1.0f - ((float)i / (float)SOUND_SAMPLES) ;</span>
+<span class="ln"> 204</span>  <span></span>
+<span class="ln"> 205</span>  <span>        // 18 periods of a sine wave across the whole buffer</span>
+<span class="ln"> 206</span>  <span>        // (more periods = higher pitch)</span>
+<span class="ln"> 207</span>  <span>        float wave = sinf(2.0f * 3.14159265f * 18.0f * ((float)i / (float)SOUND_SAMPLES)) ;</span>
+<span class="ln"> 208</span>  <span></span>
+<span class="ln"> 209</span>  <span>        // swing around the middle of the DAC range (2048)</span>
+<span class="ln"> 210</span>  <span>        int sample = 2048 + (int)(1800.0f * envelope * wave) ;</span>
+<span class="ln"> 211</span>  <span></span>
+<span class="ln"> 212</span>  <span>        // keep it inside 12 bits just in case</span>
+<span class="ln"> 213</span>  <span>        if (sample &lt; 0) sample = 0 ;</span>
+<span class="ln"> 214</span>  <span>        if (sample &gt; 4095) sample = 4095 ;</span>
+<span class="ln"> 215</span>  <span></span>
+<span class="ln"> 216</span>  <span>        // add the MCP4822 config bits on top</span>
+<span class="ln"> 217</span>  <span>        sound_buffer[i] = DAC_config_chan_A | (sample &amp; 0x0fff) ;</span>
+<span class="ln"> 218</span>  <span>    }</span>
+<span class="ln"> 219</span>  <span>}</span>
+<span class="ln"> 220</span>  <span></span>
+<span class="ln"> 221</span>  <span>// sets up SPI and the DMA channel for the sound</span>
+<span class="ln"> 222</span>  <span>void initAudio()</span>
+<span class="ln"> 223</span>  <span>{</span>
+<span class="ln"> 224</span>  <span>    // Initialize SPI channel (channel, baud rate set to 20MHz)</span>
+<span class="ln"> 225</span>  <span>    spi_init(SPI_PORT, 20000000) ;</span>
+<span class="ln"> 226</span>  <span></span>
+<span class="ln"> 227</span>  <span>    // Format SPI channel (channel, data bits per transfer, polarity, phase, order)</span>
+<span class="ln"> 228</span>  <span>    spi_set_format(SPI_PORT, 16, 0, 0, SPI_MSB_FIRST) ;</span>
+<span class="ln"> 229</span>  <span></span>
+<span class="ln"> 230</span>  <span>    // Map SPI signals to GPIO ports, acts like framed SPI with this CS mapping</span>
+<span class="ln"> 231</span>  <span>    gpio_set_function(PIN_CS, GPIO_FUNC_SPI) ;</span>
+<span class="ln"> 232</span>  <span>    gpio_set_function(PIN_SCK, GPIO_FUNC_SPI) ;</span>
+<span class="ln"> 233</span>  <span>    gpio_set_function(PIN_MOSI, GPIO_FUNC_SPI) ;</span>
+<span class="ln"> 234</span>  <span></span>
+<span class="ln"> 235</span>  <span>    // make the thunk</span>
+<span class="ln"> 236</span>  <span>    buildSoundBuffer() ;</span>
+<span class="ln"> 237</span>  <span></span>
+<span class="ln"> 238</span>  <span>    // Claim and initialize a spinlock</span>
+<span class="ln"> 239</span>  <span>    thunk_lock = spin_lock_init(spin_lock_claim_unused(true)) ;</span>
+<span class="ln"> 240</span>  <span></span>
+<span class="ln"> 241</span>  <span>    // Select DMA channels</span>
+<span class="ln"> 242</span>  <span>    audio_dma_chan = dma_claim_unused_channel(true) ;</span>
+<span class="ln"> 243</span>  <span></span>
+<span class="ln"> 244</span>  <span>    // Setup the data channel</span>
+<span class="ln"> 245</span>  <span>    dma_channel_config c2 = dma_channel_get_default_config(audio_dma_chan) ;  // Default configs</span>
+<span class="ln"> 246</span>  <span>    channel_config_set_transfer_data_size(&amp;c2, DMA_SIZE_16) ;                 // 16-bit txfers</span>
+<span class="ln"> 247</span>  <span>    channel_config_set_read_increment(&amp;c2, true) ;                            // yes read incrementing</span>
+<span class="ln"> 248</span>  <span>    channel_config_set_write_increment(&amp;c2, false) ;                          // no write incrementing</span>
+<span class="ln"> 249</span>  <span>    // (X/Y)*sys_clk, where X is the first 16 bytes and Y is the second</span>
+<span class="ln"> 250</span>  <span>    // we use X = 1, Y = sys_clk / SOUND_SAMPLE_RATE</span>
+<span class="ln"> 251</span>  <span>    dma_timer_set_fraction(0, 1, clock_get_hz(clk_sys) / SOUND_SAMPLE_RATE) ;</span>
+<span class="ln"> 252</span>  <span>    // 0x3b means timer0 (see SDK manual)</span>
+<span class="ln"> 253</span>  <span>    channel_config_set_dreq(&amp;c2, 0x3b) ;                                      // DREQ paced by timer 0</span>
+<span class="ln"> 254</span>  <span></span>
+<span class="ln"> 255</span>  <span>    // we don&#x27;t have the control channel from the DMA demo. the thunk</span>
+<span class="ln"> 256</span>  <span>    // should play once and stop, and playThunk restarts it on each hit</span>
+<span class="ln"> 257</span>  <span>    dma_channel_configure(</span>
+<span class="ln"> 258</span>  <span>        audio_dma_chan,             // Channel to be configured</span>
+<span class="ln"> 259</span>  <span>        &amp;c2,                        // The configuration we just created</span>
+<span class="ln"> 260</span>  <span>        &amp;spi_get_hw(SPI_PORT)-&gt;dr,  // write address (SPI data register)</span>
+<span class="ln"> 261</span>  <span>        sound_buffer,               // The initial read address</span>
+<span class="ln"> 262</span>  <span>        SOUND_SAMPLES,              // Number of transfers</span>
+<span class="ln"> 263</span>  <span>        false                       // Don&#x27;t start immediately.</span>
+<span class="ln"> 264</span>  <span>    ) ;</span>
+<span class="ln"> 265</span>  <span>}</span>
+<span class="ln"> 266</span>  <span></span>
+<span class="ln"> 267</span>  <span>// called every time a ball hits a new peg, from either core.</span>
+<span class="ln"> 268</span>  <span>// both cores could hit a peg at the same time, so we take the spinlock</span>
+<span class="ln"> 269</span>  <span>// first. that way one core finishes restarting the DMA before the other</span>
+<span class="ln"> 270</span>  <span>// one touches the DMA registers</span>
+<span class="ln"> 271</span>  <span>void playThunk()</span>
+<span class="ln"> 272</span>  <span>{</span>
+<span class="ln"> 273</span>  <span>    uint32_t irq_state = spin_lock_blocking(thunk_lock) ;</span>
+<span class="ln"> 274</span>  <span></span>
+<span class="ln"> 275</span>  <span>    // with lots of balls the hits come faster than one thunk lasts, so</span>
+<span class="ln"> 276</span>  <span>    // stop whatever is playing and start over so every hit makes a sound</span>
+<span class="ln"> 277</span>  <span>    dma_channel_abort(audio_dma_chan) ;</span>
+<span class="ln"> 278</span>  <span>    // go back to the start of the sound</span>
+<span class="ln"> 279</span>  <span>    dma_channel_set_read_addr(audio_dma_chan, sound_buffer, false) ;</span>
+<span class="ln"> 280</span>  <span>    // reload the sample count and start it</span>
+<span class="ln"> 281</span>  <span>    dma_channel_set_trans_count(audio_dma_chan, SOUND_SAMPLES, true) ;</span>
+<span class="ln"> 282</span>  <span></span>
+<span class="ln"> 283</span>  <span>    spin_unlock(thunk_lock, irq_state) ;</span>
+<span class="ln"> 284</span>  <span>}</span>
+<span class="ln"> 285</span>  <span></span>
+<span class="ln"> 286</span>  <span></span>
+<span class="ln"> 287</span>  <span>// ==================================================</span>
+<span class="ln"> 288</span>  <span>// === Galton board parameters (handout Fig. 2)</span>
+<span class="ln"> 289</span>  <span>// ==================================================</span>
+<span class="ln"> 290</span>  <span>#define BALL_RADIUS 4</span>
+<span class="ln"> 291</span>  <span>#define PEG_RADIUS  6</span>
+<span class="ln"> 292</span>  <span></span>
+<span class="ln"> 293</span>  <span>// row 0 has 1 peg, row 1 has 2, ... row 15 has 16</span>
+<span class="ln"> 294</span>  <span>// so 1 + 2 + ... + 16 = 136 pegs</span>
+<span class="ln"> 295</span>  <span>#define NUM_ROWS 16</span>
+<span class="ln"> 296</span>  <span>#define NUM_PEGS (NUM_ROWS * (NUM_ROWS + 1) / 2)</span>
+<span class="ln"> 297</span>  <span></span>
+<span class="ln"> 298</span>  <span>// where the top peg is</span>
+<span class="ln"> 299</span>  <span>#define PEG_X 320</span>
+<span class="ln"> 300</span>  <span>#define PEG_Y 80</span>
+<span class="ln"> 301</span>  <span></span>
+<span class="ln"> 302</span>  <span>// spacing between pegs</span>
+<span class="ln"> 303</span>  <span>#define PEG_VERTICAL_SEPARATION    19</span>
+<span class="ln"> 304</span>  <span>#define PEG_HORIZONTAL_SEPARATION  38</span>
+<span class="ln"> 305</span>  <span></span>
+<span class="ln"> 306</span>  <span>// when we need more balls we add this many per frame instead of all at</span>
+<span class="ln"> 307</span>  <span>// once. 21700 balls takes 868 frames (about 14.5 s) to fill up. the</span>
+<span class="ln"> 308</span>  <span>// random vx spreads them out as they come in</span>
+<span class="ln"> 309</span>  <span>#define BALLS_PER_FRAME 25</span>
+<span class="ln"> 310</span>  <span></span>
+<span class="ln"> 311</span>  <span>// screen edges</span>
+<span class="ln"> 312</span>  <span>#define LEFT_EDGE      8</span>
+<span class="ln"> 313</span>  <span>#define RIGHT_EDGE     632</span>
+<span class="ln"> 314</span>  <span>#define TOP_EDGE       20</span>
+<span class="ln"> 315</span>  <span>#define BOTTOM_EDGE    475</span>
+<span class="ln"> 316</span>  <span></span>
+<span class="ln"> 317</span>  <span>// gets added to vy every frame (positive y is down on the VGA screen)</span>
+<span class="ln"> 318</span>  <span>#define GRAVITY float2fix15(0.37f)</span>
+<span class="ln"> 319</span>  <span></span>
+<span class="ln"> 320</span>  <span>// a ball is touching a peg if their centers are closer than this</span>
+<span class="ln"> 321</span>  <span>#define COLLISION_DISTANCE (BALL_RADIUS + PEG_RADIUS)</span>
+<span class="ln"> 322</span>  <span></span>
+<span class="ln"> 323</span>  <span>// alpha max plus beta min, so we can get the distance without doing a</span>
+<span class="ln"> 324</span>  <span>// square root:</span>
+<span class="ln"> 325</span>  <span>// distance ~= ALPHA * max(|dx|,|dy|) + BETA * min(|dx|,|dy|)</span>
+<span class="ln"> 326</span>  <span>// with these two numbers the error is less than about 4%</span>
+<span class="ln"> 327</span>  <span>#define ALPHA float2fix15(0.960433870103f)</span>
+<span class="ln"> 328</span>  <span>#define BETA  float2fix15(0.397824734759f)</span>
+<span class="ln"> 329</span>  <span></span>
+<span class="ln"> 330</span>  <span>// bounciness is how much of the ball&#x27;s speed is kept when it hits a new</span>
+<span class="ln"> 331</span>  <span>// peg (from the handout pseudocode). 1.0 means no energy lost and 0.0</span>
+<span class="ln"> 332</span>  <span>// means the ball stops. the knob changes bounce_percent by BOUNCE_STEP</span>
+<span class="ln"> 333</span>  <span>// and bounciness is the same number in fix15 for the physics</span>
+<span class="ln"> 334</span>  <span>//</span>
+<span class="ln"> 335</span>  <span>// Fig. 2 says 0.5 but we start at 0.20. we simulated every setting from</span>
+<span class="ln"> 336</span>  <span>// 0.05 to 1.00 and 0.20 gave the histogram closest to the ideal binomial</span>
+<span class="ln"> 337</span>  <span>// (mean 8, sd 2). at 0.5 balls bounce over rows and off the walls, so the</span>
+<span class="ln"> 338</span>  <span>// two end bins end up the tallest</span>
+<span class="ln"> 339</span>  <span>#define START_BOUNCE_PERCENT 20</span>
+<span class="ln"> 340</span>  <span>#define BOUNCE_STEP           5</span>
+<span class="ln"> 341</span>  <span></span>
+<span class="ln"> 342</span>  <span>int   bounce_percent = START_BOUNCE_PERCENT ;</span>
+<span class="ln"> 343</span>  <span>fix15 bounciness     = float2fix15(START_BOUNCE_PERCENT / 100.0f) ;</span>
+<span class="ln"> 344</span>  <span></span>
+<span class="ln"> 345</span>  <span></span>
+<span class="ln"> 346</span>  <span>// ==================================================</span>
+<span class="ln"> 347</span>  <span>// === peg positions</span>
+<span class="ln"> 348</span>  <span>// ==================================================</span>
+<span class="ln"> 349</span>  <span>short peg_x[NUM_PEGS] ;</span>
+<span class="ln"> 350</span>  <span>short peg_y[NUM_PEGS] ;</span>
+<span class="ln"> 351</span>  <span></span>
+<span class="ln"> 352</span>  <span>// fills in peg_x and peg_y, one row at a time</span>
+<span class="ln"> 353</span>  <span>void buildPegs()</span>
+<span class="ln"> 354</span>  <span>{</span>
+<span class="ln"> 355</span>  <span>    int i = 0 ;</span>
+<span class="ln"> 356</span>  <span>    for (int row = 0; row &lt; NUM_ROWS; row++) {</span>
+<span class="ln"> 357</span>  <span>        for (int col = 0; col &lt;= row; col++) {</span>
+<span class="ln"> 358</span>  <span>            // each row starts half a spacing more to the left than the</span>
+<span class="ln"> 359</span>  <span>            // row above it, so every peg ends up under a gap</span>
+<span class="ln"> 360</span>  <span>            peg_x[i] = PEG_X - row * (PEG_HORIZONTAL_SEPARATION / 2) + col * PEG_HORIZONTAL_SEPARATION ;</span>
+<span class="ln"> 361</span>  <span>            peg_y[i] = PEG_Y + row * PEG_VERTICAL_SEPARATION ;</span>
+<span class="ln"> 362</span>  <span>            i++ ;</span>
+<span class="ln"> 363</span>  <span>        }</span>
+<span class="ln"> 364</span>  <span>    }</span>
+<span class="ln"> 365</span>  <span>}</span>
+<span class="ln"> 366</span>  <span></span>
+<span class="ln"> 367</span>  <span></span>
+<span class="ln"> 368</span>  <span>// ==================================================</span>
+<span class="ln"> 369</span>  <span>// === ball state</span>
+<span class="ln"> 370</span>  <span>// ==================================================</span>
+<span class="ln"> 371</span>  <span>fix15 ball_x[MAX_BALLS] ;</span>
+<span class="ln"> 372</span>  <span>fix15 ball_y[MAX_BALLS] ;</span>
+<span class="ln"> 373</span>  <span>fix15 ball_vx[MAX_BALLS] ;</span>
+<span class="ln"> 374</span>  <span>fix15 ball_vy[MAX_BALLS] ;</span>
+<span class="ln"> 375</span>  <span></span>
+<span class="ln"> 376</span>  <span>// which peg each ball hit last (-1 = none yet). we only play a thunk</span>
+<span class="ln"> 377</span>  <span>// for a NEW peg, otherwise a ball sitting on a peg for a few frames</span>
+<span class="ln"> 378</span>  <span>// would make a bunch of sounds</span>
+<span class="ln"> 379</span>  <span>int last_peg[MAX_BALLS] ;</span>
+<span class="ln"> 380</span>  <span></span>
+<span class="ln"> 381</span>  <span>// how many balls are on the screen right now. this catches up to</span>
+<span class="ln"> 382</span>  <span>// num_balls BALLS_PER_FRAME at a time</span>
+<span class="ln"> 383</span>  <span>int balls_released = 0 ;</span>
+<span class="ln"> 384</span>  <span></span>
+<span class="ln"> 385</span>  <span></span>
+<span class="ln"> 386</span>  <span>// ==================================================</span>
+<span class="ln"> 387</span>  <span>// === histogram</span>
+<span class="ln"> 388</span>  <span>// ==================================================</span>
+<span class="ln"> 389</span>  <span>#define NUM_BINS (NUM_ROWS + 1)     // 16 rows -&gt; 17 bins</span>
+<span class="ln"> 390</span>  <span>int histogram[NUM_BINS] ;           // how many balls landed in each bin</span>
+<span class="ln"> 391</span>  <span>int total_fallen = 0 ;              // balls counted since the last reset</span>
+<span class="ln"> 392</span>  <span></span>
+<span class="ln"> 393</span>  <span>// both cores add to the histogram, so we lock before adding</span>
+<span class="ln"> 394</span>  <span>// (same idea as the counter in Hunter&#x27;s Multicore DDS demo)</span>
+<span class="ln"> 395</span>  <span>spin_lock_t *hist_lock ;</span>
+<span class="ln"> 396</span>  <span></span>
+<span class="ln"> 397</span>  <span>// we only recalculate the bar heights every 6 frames (60 / 6 = 10 times</span>
+<span class="ln"> 398</span>  <span>// a second) instead of every frame</span>
+<span class="ln"> 399</span>  <span>#define HIST_UPDATE_INTERVAL 6</span>
+<span class="ln"> 400</span>  <span>static int cached_heights[NUM_BINS] ;</span>
+<span class="ln"> 401</span>  <span>static int hist_frame_counter = 0 ;</span>
+<span class="ln"> 402</span>  <span></span>
+<span class="ln"> 403</span>  <span>// the bars go in the space between the bottom row of pegs and the</span>
+<span class="ln"> 404</span>  <span>// bottom of the screen. bottom row of pegs is at y = 80 + 15*19 = 365,</span>
+<span class="ln"> 405</span>  <span>// plus the peg radius and a little gap, so a full bar reaches y = 375.</span>
+<span class="ln"> 406</span>  <span>// bars sit on HIST_BOTTOM (y = 463), which leaves 12 px underneath for</span>
+<span class="ln"> 407</span>  <span>// the count numbers</span>
+<span class="ln"> 408</span>  <span>#define BOTTOM_PEG_Y (PEG_Y + (NUM_ROWS - 1) * PEG_VERTICAL_SEPARATION)</span>
+<span class="ln"> 409</span>  <span>#define HIST_BOTTOM (BOTTOM_EDGE - 12)</span>
+<span class="ln"> 410</span>  <span>#define MAX_BAR_HEIGHT (HIST_BOTTOM - (BOTTOM_PEG_Y + PEG_RADIUS + 4))</span>
+<span class="ln"> 411</span>  <span></span>
+<span class="ln"> 412</span>  <span></span>
+<span class="ln"> 413</span>  <span>// ==================================================</span>
+<span class="ln"> 414</span>  <span>// === spawn / respawn a ball</span>
+<span class="ln"> 415</span>  <span>// ==================================================</span>
+<span class="ln"> 416</span>  <span>void spawnBall(int b)</span>
+<span class="ln"> 417</span>  <span>{</span>
+<span class="ln"> 418</span>  <span>    // start at the top middle</span>
+<span class="ln"> 419</span>  <span>    ball_x[b] = int2fix15(320) ;</span>
+<span class="ln"> 420</span>  <span>    ball_y[b] = int2fix15(30) ;</span>
+<span class="ln"> 421</span>  <span></span>
+<span class="ln"> 422</span>  <span>    // random vx between -0.5 and +0.5 pixels per frame. in fix15 that&#x27;s</span>
+<span class="ln"> 423</span>  <span>    // -16384 to +16383, so 32768 different values.</span>
+<span class="ln"> 424</span>  <span>    // it needs a lot of different values. balls don&#x27;t hit each other, so</span>
+<span class="ln"> 425</span>  <span>    // two balls with the same vx take the exact same path and land in</span>
+<span class="ln"> 426</span>  <span>    // the same bin. when we only had 100 values the histogram was jagged</span>
+<span class="ln"> 427</span>  <span>    // and some bins were empty. with 32768 it comes out smooth</span>
+<span class="ln"> 428</span>  <span>    ball_vx[b] = (rand() % 32768) - 16384 ;</span>
+<span class="ln"> 429</span>  <span></span>
+<span class="ln"> 430</span>  <span>    // don&#x27;t let vx be exactly 0. a ball with vx = 0 lands right on top</span>
+<span class="ln"> 431</span>  <span>    // of the first peg and bounces straight up and down forever</span>
+<span class="ln"> 432</span>  <span>    if (ball_vx[b] == 0) ball_vx[b] = 1 ;</span>
+<span class="ln"> 433</span>  <span></span>
+<span class="ln"> 434</span>  <span>    // the handout says balls start with zero y velocity</span>
+<span class="ln"> 435</span>  <span>    ball_vy[b] = 0 ;</span>
+<span class="ln"> 436</span>  <span></span>
+<span class="ln"> 437</span>  <span>    last_peg[b] = -1 ;</span>
+<span class="ln"> 438</span>  <span>}</span>
+<span class="ln"> 439</span>  <span></span>
+<span class="ln"> 440</span>  <span></span>
+<span class="ln"> 441</span>  <span>// ==================================================</span>
+<span class="ln"> 442</span>  <span>// === move a ball</span>
+<span class="ln"> 443</span>  <span>// ==================================================</span>
+<span class="ln"> 444</span>  <span>void updateBallPosition(int b)</span>
+<span class="ln"> 445</span>  <span>{</span>
+<span class="ln"> 446</span>  <span>    // move by the velocity</span>
+<span class="ln"> 447</span>  <span>    ball_x[b] += ball_vx[b] ;</span>
+<span class="ln"> 448</span>  <span>    ball_y[b] += ball_vy[b] ;</span>
+<span class="ln"> 449</span>  <span>    // gravity</span>
+<span class="ln"> 450</span>  <span>    ball_vy[b] += GRAVITY ;</span>
+<span class="ln"> 451</span>  <span>}</span>
+<span class="ln"> 452</span>  <span></span>
+<span class="ln"> 453</span>  <span></span>
+<span class="ln"> 454</span>  <span>// ==================================================</span>
+<span class="ln"> 455</span>  <span>// === peg collision</span>
+<span class="ln"> 456</span>  <span>// ==================================================</span>
+<span class="ln"> 457</span>  <span>// the handout pseudocode checks every ball against all 136 pegs, which</span>
+<span class="ln"> 458</span>  <span>// is way too slow for this many balls. rows are 19 px apart, so a ball</span>
+<span class="ln"> 459</span>  <span>// can only be touching the 1 or 2 rows that are within</span>
+<span class="ln"> 460</span>  <span>// COLLISION_DISTANCE of it. pegs in a row are 38 px apart, which is more</span>
+<span class="ln"> 461</span>  <span>// than twice COLLISION_DISTANCE, so in each of those rows only the</span>
+<span class="ln"> 462</span>  <span>// closest peg matters. that&#x27;s 2-3 pegs per ball instead of 136</span>
+<span class="ln"> 463</span>  <span>void checkPegCollision(int b)</span>
+<span class="ln"> 464</span>  <span>{</span>
+<span class="ln"> 465</span>  <span>    int x = fix2int15(ball_x[b]) ;</span>
+<span class="ln"> 466</span>  <span>    int y = fix2int15(ball_y[b]) ;</span>
+<span class="ln"> 467</span>  <span></span>
+<span class="ln"> 468</span>  <span>    // how far down the ball is from the top row of pegs</span>
+<span class="ln"> 469</span>  <span>    int rel_y = y - PEG_Y ;</span>
+<span class="ln"> 470</span>  <span></span>
+<span class="ln"> 471</span>  <span>    // still above the board, nothing to hit</span>
+<span class="ln"> 472</span>  <span>    if (rel_y + COLLISION_DISTANCE + 1 &lt; 0) return ;</span>
+<span class="ln"> 473</span>  <span></span>
+<span class="ln"> 474</span>  <span>    // first and last row to check. the +1 is for the part of a pixel we</span>
+<span class="ln"> 475</span>  <span>    // lose when we turn y into an int. rel_y - COLLISION_DISTANCE can be</span>
+<span class="ln"> 476</span>  <span>    // negative and C division rounds negatives toward 0, so we clamp it</span>
+<span class="ln"> 477</span>  <span>    int first_row = (rel_y - COLLISION_DISTANCE) / PEG_VERTICAL_SEPARATION ;</span>
+<span class="ln"> 478</span>  <span>    int last_row = (rel_y + COLLISION_DISTANCE + 1) / PEG_VERTICAL_SEPARATION ;</span>
+<span class="ln"> 479</span>  <span>    if (rel_y - COLLISION_DISTANCE &lt; 0) first_row = 0 ;</span>
+<span class="ln"> 480</span>  <span>    if (last_row &gt; NUM_ROWS - 1) last_row = NUM_ROWS - 1 ;</span>
+<span class="ln"> 481</span>  <span></span>
+<span class="ln"> 482</span>  <span>    for (int row = first_row; row &lt;= last_row; row++) {</span>
+<span class="ln"> 483</span>  <span>        // x of the leftmost peg in this row</span>
+<span class="ln"> 484</span>  <span>        int row_left = PEG_X - row * (PEG_HORIZONTAL_SEPARATION / 2) ;</span>
+<span class="ln"> 485</span>  <span></span>
+<span class="ln"> 486</span>  <span>        // closest peg in this row (rounded, and kept inside the row)</span>
+<span class="ln"> 487</span>  <span>        int offset = x - row_left + PEG_HORIZONTAL_SEPARATION / 2 ;</span>
+<span class="ln"> 488</span>  <span>        int col = (offset &lt; 0) ? 0 : offset / PEG_HORIZONTAL_SEPARATION ;</span>
+<span class="ln"> 489</span>  <span>        if (col &gt; row) col = row ;</span>
+<span class="ln"> 490</span>  <span></span>
+<span class="ln"> 491</span>  <span>        // pegs are stored row by row, and row r starts at r(r+1)/2</span>
+<span class="ln"> 492</span>  <span>        int p = row * (row + 1) / 2 + col ;</span>
+<span class="ln"> 493</span>  <span></span>
+<span class="ln"> 494</span>  <span>        // distance from the peg center to the ball center</span>
+<span class="ln"> 495</span>  <span>        fix15 dx = ball_x[b] - int2fix15(peg_x[p]) ;</span>
+<span class="ln"> 496</span>  <span>        fix15 dy = ball_y[b] - int2fix15(peg_y[p]) ;</span>
+<span class="ln"> 497</span>  <span></span>
+<span class="ln"> 498</span>  <span>        // quick box check first, like in the pseudocode</span>
+<span class="ln"> 499</span>  <span>        fix15 abs_dx = absfix15(dx) ;</span>
+<span class="ln"> 500</span>  <span>        fix15 abs_dy = absfix15(dy) ;</span>
+<span class="ln"> 501</span>  <span>        if (abs_dx &gt;= int2fix15(COLLISION_DISTANCE) || abs_dy &gt;= int2fix15(COLLISION_DISTANCE)) continue ;</span>
+<span class="ln"> 502</span>  <span></span>
+<span class="ln"> 503</span>  <span>        // distance using alpha max plus beta min</span>
+<span class="ln"> 504</span>  <span>        fix15 distance = (abs_dx &gt; abs_dy)</span>
+<span class="ln"> 505</span>  <span>            ? multfix15(ALPHA, abs_dx) + multfix15(BETA, abs_dy)</span>
+<span class="ln"> 506</span>  <span>            : multfix15(ALPHA, abs_dy) + multfix15(BETA, abs_dx) ;</span>
+<span class="ln"> 507</span>  <span>        if (distance &gt;= int2fix15(COLLISION_DISTANCE)) continue ;</span>
+<span class="ln"> 508</span>  <span></span>
+<span class="ln"> 509</span>  <span>        // === if we get here the ball hit peg p ===</span>
+<span class="ln"> 510</span>  <span></span>
+<span class="ln"> 511</span>  <span>        // don&#x27;t divide by zero</span>
+<span class="ln"> 512</span>  <span>        if (distance == 0) distance = 1 ;</span>
+<span class="ln"> 513</span>  <span></span>
+<span class="ln"> 514</span>  <span>        // normal vector, points from the peg to the ball</span>
+<span class="ln"> 515</span>  <span>        fix15 normal_x = divfix(dx, distance) ;</span>
+<span class="ln"> 516</span>  <span>        fix15 normal_y = divfix(dy, distance) ;</span>
+<span class="ln"> 517</span>  <span></span>
+<span class="ln"> 518</span>  <span>        // from the pseudocode: intermediate = -2 * (n . v)</span>
+<span class="ln"> 519</span>  <span>        // n . v is negative when the ball is moving toward the peg.</span>
+<span class="ln"> 520</span>  <span>        // adding intermediate * n flips the part of the velocity that</span>
+<span class="ln"> 521</span>  <span>        // points into the peg. energy loss happens further down, and only</span>
+<span class="ln"> 522</span>  <span>        // for a new peg</span>
+<span class="ln"> 523</span>  <span>        fix15 normal_dot_v = multfix15(normal_x, ball_vx[b]) + multfix15(normal_y, ball_vy[b]) ;</span>
+<span class="ln"> 524</span>  <span>        fix15 intermediate = -2 * normal_dot_v ;</span>
+<span class="ln"> 525</span>  <span></span>
+<span class="ln"> 526</span>  <span>        // move the ball just outside the peg first. otherwise it can stay</span>
+<span class="ln"> 527</span>  <span>        // inside the peg and keep colliding every frame</span>
+<span class="ln"> 528</span>  <span>        ball_x[b] = int2fix15(peg_x[p]) + multfix15(normal_x, int2fix15(COLLISION_DISTANCE + 1)) ;</span>
+<span class="ln"> 529</span>  <span>        ball_y[b] = int2fix15(peg_y[p]) + multfix15(normal_y, int2fix15(COLLISION_DISTANCE + 1)) ;</span>
+<span class="ln"> 530</span>  <span></span>
+<span class="ln"> 531</span>  <span>        // if the ball is already moving away from the peg (it can still be</span>
+<span class="ln"> 532</span>  <span>        // overlapping for a frame), don&#x27;t bounce it. bouncing it would send</span>
+<span class="ln"> 533</span>  <span>        // it right back into the peg</span>
+<span class="ln"> 534</span>  <span>        if (normal_dot_v &gt;= 0) return ;</span>
+<span class="ln"> 535</span>  <span></span>
+<span class="ln"> 536</span>  <span>        // bounce: flip the part of the velocity going into the peg</span>
+<span class="ln"> 537</span>  <span>        ball_vx[b] += multfix15(normal_x, intermediate) ;</span>
+<span class="ln"> 538</span>  <span>        ball_vy[b] += multfix15(normal_y, intermediate) ;</span>
+<span class="ln"> 539</span>  <span></span>
+<span class="ln"> 540</span>  <span>        // new peg: lose some energy and play a thunk. we scale both vx</span>
+<span class="ln"> 541</span>  <span>        // and vy, otherwise balls keep speeding up sideways as they go</span>
+<span class="ln"> 542</span>  <span>        // down the board</span>
+<span class="ln"> 543</span>  <span>        if (last_peg[b] != p) {</span>
+<span class="ln"> 544</span>  <span>            ball_vx[b] = multfix15(bounciness, ball_vx[b]) ;</span>
+<span class="ln"> 545</span>  <span>            ball_vy[b] = multfix15(bounciness, ball_vy[b]) ;</span>
+<span class="ln"> 546</span>  <span>            playThunk() ;</span>
+<span class="ln"> 547</span>  <span>            last_peg[b] = p ;</span>
+<span class="ln"> 548</span>  <span>        }</span>
+<span class="ln"> 549</span>  <span></span>
+<span class="ln"> 550</span>  <span>        // a ball can only touch one peg at a time so we can stop here</span>
+<span class="ln"> 551</span>  <span>        return ;</span>
+<span class="ln"> 552</span>  <span>    }</span>
+<span class="ln"> 553</span>  <span>}</span>
+<span class="ln"> 554</span>  <span></span>
+<span class="ln"> 555</span>  <span></span>
+<span class="ln"> 556</span>  <span>// ==================================================</span>
+<span class="ln"> 557</span>  <span>// === walls, counting and respawning</span>
+<span class="ln"> 558</span>  <span>// ==================================================</span>
+<span class="ln"> 559</span>  <span>void checkScreenEdges(int b)</span>
+<span class="ln"> 560</span>  <span>{</span>
+<span class="ln"> 561</span>  <span>    int x = fix2int15(ball_x[b]) ;</span>
+<span class="ln"> 562</span>  <span>    int y = fix2int15(ball_y[b]) ;</span>
+<span class="ln"> 563</span>  <span></span>
+<span class="ln"> 564</span>  <span>    // left wall</span>
+<span class="ln"> 565</span>  <span>    if (x &lt; LEFT_EDGE + BALL_RADIUS) {</span>
+<span class="ln"> 566</span>  <span>        ball_x[b] = int2fix15(LEFT_EDGE + BALL_RADIUS) ;</span>
+<span class="ln"> 567</span>  <span>        ball_vx[b] = -ball_vx[b] ;</span>
+<span class="ln"> 568</span>  <span>    }</span>
+<span class="ln"> 569</span>  <span>    // right wall</span>
+<span class="ln"> 570</span>  <span>    if (x &gt; RIGHT_EDGE - BALL_RADIUS) {</span>
+<span class="ln"> 571</span>  <span>        ball_x[b] = int2fix15(RIGHT_EDGE - BALL_RADIUS) ;</span>
+<span class="ln"> 572</span>  <span>        ball_vx[b] = -ball_vx[b] ;</span>
+<span class="ln"> 573</span>  <span>    }</span>
+<span class="ln"> 574</span>  <span>    // top wall (a ball can bounce up off the top peg)</span>
+<span class="ln"> 575</span>  <span>    if (y &lt; TOP_EDGE + BALL_RADIUS &amp;&amp; ball_vy[b] &lt; 0) {</span>
+<span class="ln"> 576</span>  <span>        ball_y[b] = int2fix15(TOP_EDGE + BALL_RADIUS) ;</span>
+<span class="ln"> 577</span>  <span>        ball_vy[b] = -ball_vy[b] ;</span>
+<span class="ln"> 578</span>  <span>    }</span>
+<span class="ln"> 579</span>  <span></span>
+<span class="ln"> 580</span>  <span>    // once a ball is past the bottom row of pegs we count it and send it</span>
+<span class="ln"> 581</span>  <span>    // back to the top. we used to wait until it hit the bottom of the</span>
+<span class="ln"> 582</span>  <span>    // screen, but then it drifts sideways another ~100 px which messes up</span>
+<span class="ln"> 583</span>  <span>    // the histogram, and it wastes time on a ball that can&#x27;t hit anything</span>
+<span class="ln"> 584</span>  <span>    if (y &gt; BOTTOM_PEG_Y + COLLISION_DISTANCE) {</span>
+<span class="ln"> 585</span>  <span>        // which bin? bin k is centered at x = 16 + 38*k, halfway between</span>
+<span class="ln"> 586</span>  <span>        // two pegs in the bottom row</span>
+<span class="ln"> 587</span>  <span>        int bin = (x + 3) / 38 ;</span>
+<span class="ln"> 588</span>  <span>        if (bin &lt; 0) bin = 0 ;</span>
+<span class="ln"> 589</span>  <span>        if (bin &gt; NUM_BINS - 1) bin = NUM_BINS - 1 ;</span>
+<span class="ln"> 590</span>  <span></span>
+<span class="ln"> 591</span>  <span>        // both cores count balls and could add to the same bin at the</span>
+<span class="ln"> 592</span>  <span>        // same time, which could lose a count, so we lock first</span>
+<span class="ln"> 593</span>  <span>        // Lock spinlock (without disabling interrupts)</span>
+<span class="ln"> 594</span>  <span>        spin_lock_unsafe_blocking(hist_lock) ;</span>
+<span class="ln"> 595</span>  <span>        histogram[bin]++ ;</span>
+<span class="ln"> 596</span>  <span>        total_fallen++ ;</span>
+<span class="ln"> 597</span>  <span>        // Unlock spinlock</span>
+<span class="ln"> 598</span>  <span>        spin_unlock_unsafe(hist_lock) ;</span>
+<span class="ln"> 599</span>  <span></span>
+<span class="ln"> 600</span>  <span>        spawnBall(b) ;</span>
+<span class="ln"> 601</span>  <span>    }</span>
+<span class="ln"> 602</span>  <span>}</span>
+<span class="ln"> 603</span>  <span></span>
+<span class="ln"> 604</span>  <span></span>
+<span class="ln"> 605</span>  <span>// ==================================================</span>
+<span class="ln"> 606</span>  <span>// === draw pegs and histogram</span>
+<span class="ln"> 607</span>  <span>// ==================================================</span>
+<span class="ln"> 608</span>  <span>// (the balls get drawn by both cores in animateBalls before this runs)</span>
+<span class="ln"> 609</span>  <span>void drawGaltonScene()</span>
+<span class="ln"> 610</span>  <span>{</span>
+<span class="ln"> 611</span>  <span>    // draw all 136 pegs</span>
+<span class="ln"> 612</span>  <span>    for (int p = 0; p &lt; NUM_PEGS; p++) {</span>
+<span class="ln"> 613</span>  <span>        fillCircle(peg_x[p], peg_y[p], PEG_RADIUS, BLUE) ;</span>
+<span class="ln"> 614</span>  <span>    }</span>
+<span class="ln"> 615</span>  <span></span>
+<span class="ln"> 616</span>  <span>    // recalculate the bar heights every 6 frames</span>
+<span class="ln"> 617</span>  <span>    if (++hist_frame_counter &gt;= HIST_UPDATE_INTERVAL) {</span>
+<span class="ln"> 618</span>  <span>        hist_frame_counter = 0 ;</span>
+<span class="ln"> 619</span>  <span></span>
+<span class="ln"> 620</span>  <span>        // find the tallest bin</span>
+<span class="ln"> 621</span>  <span>        int tallest = 0 ;</span>
+<span class="ln"> 622</span>  <span>        for (int k = 0; k &lt; NUM_BINS; k++) {</span>
+<span class="ln"> 623</span>  <span>            if (histogram[k] &gt; tallest) tallest = histogram[k] ;</span>
+<span class="ln"> 624</span>  <span>        }</span>
+<span class="ln"> 625</span>  <span></span>
+<span class="ln"> 626</span>  <span>        // scale everything so the tallest bin is MAX_BAR_HEIGHT tall</span>
+<span class="ln"> 627</span>  <span>        for (int k = 0; k &lt; NUM_BINS; k++) {</span>
+<span class="ln"> 628</span>  <span>            cached_heights[k] = (tallest &gt; 0) ? (int)((int64_t)histogram[k] * MAX_BAR_HEIGHT / tallest) : 0 ;</span>
+<span class="ln"> 629</span>  <span>        }</span>
+<span class="ln"> 630</span>  <span>    }</span>
+<span class="ln"> 631</span>  <span></span>
+<span class="ln"> 632</span>  <span>    // draw the bars as outlines</span>
+<span class="ln"> 633</span>  <span>    for (int k = 0; k &lt; NUM_BINS; k++) {</span>
+<span class="ln"> 634</span>  <span>        int height = cached_heights[k] ;</span>
+<span class="ln"> 635</span>  <span>        if (height &lt;= 0) continue ;</span>
+<span class="ln"> 636</span>  <span></span>
+<span class="ln"> 637</span>  <span>        int left = -3 + 38 * k ;</span>
+<span class="ln"> 638</span>  <span>        int width = 36 ;</span>
+<span class="ln"> 639</span>  <span></span>
+<span class="ln"> 640</span>  <span>        // the first bar would start off the left side of the screen</span>
+<span class="ln"> 641</span>  <span>        if (left &lt; 0) {</span>
+<span class="ln"> 642</span>  <span>            width += left ;</span>
+<span class="ln"> 643</span>  <span>            left = 0 ;</span>
+<span class="ln"> 644</span>  <span>        }</span>
+<span class="ln"> 645</span>  <span></span>
+<span class="ln"> 646</span>  <span>        int top = HIST_BOTTOM - height ;</span>
+<span class="ln"> 647</span>  <span>        drawHLine(left, top, width, GREEN) ;                // top</span>
+<span class="ln"> 648</span>  <span>        drawVLine(left, top, height, GREEN) ;               // left side</span>
+<span class="ln"> 649</span>  <span>        drawVLine(left + width - 1, top, height, GREEN) ;   // right side</span>
+<span class="ln"> 650</span>  <span>    }</span>
+<span class="ln"> 651</span>  <span></span>
+<span class="ln"> 652</span>  <span>    // write the count under each bin</span>
+<span class="ln"> 653</span>  <span>    for (int k = 0; k &lt; NUM_BINS; k++) {</span>
+<span class="ln"> 654</span>  <span>        char count_text[12] ;</span>
+<span class="ln"> 655</span>  <span>        int len = sprintf(count_text, &quot;%d&quot;, histogram[k]) ;</span>
+<span class="ln"> 656</span>  <span></span>
+<span class="ln"> 657</span>  <span>        // center the number under the bin (each character is 6 px wide)</span>
+<span class="ln"> 658</span>  <span>        int x = 16 + 38 * k - 3 * len ;</span>
+<span class="ln"> 659</span>  <span>        if (x &lt; 0) x = 0 ;</span>
+<span class="ln"> 660</span>  <span></span>
+<span class="ln"> 661</span>  <span>        drawTextAscii(x, HIST_BOTTOM + 3, count_text, WHITE, BLACK) ;</span>
+<span class="ln"> 662</span>  <span>    }</span>
+<span class="ln"> 663</span>  <span>}</span>
+<span class="ln"> 664</span>  <span></span>
+<span class="ln"> 665</span>  <span></span>
+<span class="ln"> 666</span>  <span>// ==================================================</span>
+<span class="ln"> 667</span>  <span>// === user interface: modes, button, encoder clicks</span>
+<span class="ln"> 668</span>  <span>// ==================================================</span>
+<span class="ln"> 669</span>  <span>// what the knob is changing right now. pressing the button goes to the</span>
+<span class="ln"> 670</span>  <span>// next one and wraps back around to the first</span>
+<span class="ln"> 671</span>  <span>enum { MODE_BALLS, MODE_BOUNCINESS, NUM_MODES } ;</span>
+<span class="ln"> 672</span>  <span></span>
+<span class="ln"> 673</span>  <span>int mode = MODE_BALLS ;</span>
+<span class="ln"> 674</span>  <span></span>
+<span class="ln"> 675</span>  <span>// how many balls the knob is asking for</span>
+<span class="ln"> 676</span>  <span>int num_balls = START_BALLS ;</span>
+<span class="ln"> 677</span>  <span></span>
+<span class="ln"> 678</span>  <span>// clears the histogram and the fallen count</span>
+<span class="ln"> 679</span>  <span>void resetCounts()</span>
+<span class="ln"> 680</span>  <span>{</span>
+<span class="ln"> 681</span>  <span>    for (int k = 0; k &lt; NUM_BINS; k++) histogram[k] = 0 ;</span>
+<span class="ln"> 682</span>  <span>    total_fallen = 0 ;</span>
+<span class="ln"> 683</span>  <span>}</span>
+<span class="ln"> 684</span>  <span></span>
+<span class="ln"> 685</span>  <span>// checked once per frame. a press is when the pin goes from HIGH to LOW.</span>
+<span class="ln"> 686</span>  <span>// presses less than 200 ms apart are just the switch bouncing so we</span>
+<span class="ln"> 687</span>  <span>// ignore them</span>
+<span class="ln"> 688</span>  <span>void checkButton()</span>
+<span class="ln"> 689</span>  <span>{</span>
+<span class="ln"> 690</span>  <span>    static bool was_pressed = false ;</span>
+<span class="ln"> 691</span>  <span>    static uint32_t last_press_time = 0 ;</span>
+<span class="ln"> 692</span>  <span></span>
+<span class="ln"> 693</span>  <span>    bool pressed = !gpio_get(BUTTON_PIN) ;</span>
+<span class="ln"> 694</span>  <span>    uint32_t now = time_us_32() ;</span>
+<span class="ln"> 695</span>  <span></span>
+<span class="ln"> 696</span>  <span>    if (pressed &amp;&amp; !was_pressed &amp;&amp; (now - last_press_time) &gt; 200000) {</span>
+<span class="ln"> 697</span>  <span>        mode = (mode + 1) % NUM_MODES ;</span>
+<span class="ln"> 698</span>  <span>        last_press_time = now ;</span>
+<span class="ln"> 699</span>  <span>    }</span>
+<span class="ln"> 700</span>  <span>    was_pressed = pressed ;</span>
+<span class="ln"> 701</span>  <span>}</span>
+<span class="ln"> 702</span>  <span></span>
+<span class="ln"> 703</span>  <span>// takes the clicks the encoder interrupt counted since the last frame</span>
+<span class="ln"> 704</span>  <span>// and applies them to the selected setting. if the setting actually</span>
+<span class="ln"> 705</span>  <span>// changed we reset the histogram and fallen count (handout requirement)</span>
+<span class="ln"> 706</span>  <span>void applyEncoderClicks()</span>
+<span class="ln"> 707</span>  <span>{</span>
+<span class="ln"> 708</span>  <span>    // read and clear with interrupts off, so if a click comes in right</span>
+<span class="ln"> 709</span>  <span>    // in the middle we don&#x27;t lose it</span>
+<span class="ln"> 710</span>  <span>    uint32_t irq_state = save_and_disable_interrupts() ;</span>
+<span class="ln"> 711</span>  <span>    int clicks = encoder_delta ;</span>
+<span class="ln"> 712</span>  <span>    encoder_delta = 0 ;</span>
+<span class="ln"> 713</span>  <span>    restore_interrupts(irq_state) ;</span>
+<span class="ln"> 714</span>  <span></span>
+<span class="ln"> 715</span>  <span>    if (clicks == 0) return ;</span>
+<span class="ln"> 716</span>  <span></span>
+<span class="ln"> 717</span>  <span>    bool changed = false ;</span>
+<span class="ln"> 718</span>  <span></span>
+<span class="ln"> 719</span>  <span>    if (mode == MODE_BALLS) {</span>
+<span class="ln"> 720</span>  <span>        int n = num_balls + clicks * BALL_STEP ;</span>
+<span class="ln"> 721</span>  <span>        if (n &gt; MAX_BALLS) n = MAX_BALLS ;</span>
+<span class="ln"> 722</span>  <span>        if (n &lt; MIN_BALLS) n = MIN_BALLS ;</span>
+<span class="ln"> 723</span>  <span>        changed = (n != num_balls) ;</span>
+<span class="ln"> 724</span>  <span>        num_balls = n ;</span>
+<span class="ln"> 725</span>  <span>    }</span>
+<span class="ln"> 726</span>  <span>    else if (mode == MODE_BOUNCINESS) {</span>
+<span class="ln"> 727</span>  <span>        int pct = bounce_percent + clicks * BOUNCE_STEP ;</span>
+<span class="ln"> 728</span>  <span>        if (pct &gt; 100) pct = 100 ;</span>
+<span class="ln"> 729</span>  <span>        if (pct &lt; BOUNCE_STEP) pct = BOUNCE_STEP ;</span>
+<span class="ln"> 730</span>  <span>        changed = (pct != bounce_percent) ;</span>
+<span class="ln"> 731</span>  <span>        bounce_percent = pct ;</span>
+<span class="ln"> 732</span>  <span>        bounciness = int2fix15(pct) / 100 ;</span>
+<span class="ln"> 733</span>  <span>    }</span>
+<span class="ln"> 734</span>  <span></span>
+<span class="ln"> 735</span>  <span>    if (changed) resetCounts() ;</span>
+<span class="ln"> 736</span>  <span>}</span>
+<span class="ln"> 737</span>  <span></span>
+<span class="ln"> 738</span>  <span></span>
+<span class="ln"> 739</span>  <span>// ==================================================</span>
+<span class="ln"> 740</span>  <span>// === ball drawing</span>
+<span class="ln"> 741</span>  <span>// ==================================================</span>
+<span class="ln"> 742</span>  <span>// we draw each ball as a 2x2 dot even though the physics treats it as</span>
+<span class="ln"> 743</span>  <span>// radius 4. a radius 4 fillCircle is a lot more drawing per ball</span>
+<span class="ln"> 744</span>  <span>void drawBall(int x, int y)</span>
+<span class="ln"> 745</span>  <span>{</span>
+<span class="ln"> 746</span>  <span>    // (drawPixel skips pixels that are off the screen)</span>
+<span class="ln"> 747</span>  <span>    drawPixel(x,     y,     WHITE) ;</span>
+<span class="ln"> 748</span>  <span>    drawPixel(x + 1, y,     WHITE) ;</span>
+<span class="ln"> 749</span>  <span>    drawPixel(x,     y + 1, WHITE) ;</span>
+<span class="ln"> 750</span>  <span>    drawPixel(x + 1, y + 1, WHITE) ;</span>
+<span class="ln"> 751</span>  <span>}</span>
+<span class="ln"> 752</span>  <span></span>
+<span class="ln"> 753</span>  <span></span>
+<span class="ln"> 754</span>  <span>// ==================================================</span>
+<span class="ln"> 755</span>  <span>// === both cores: each one does half of the balls</span>
+<span class="ln"> 756</span>  <span>// ==================================================</span>
+<span class="ln"> 757</span>  <span>// what happens every frame:</span>
+<span class="ln"> 758</span>  <span>//   core 0: clear the screen, read the knob, add new balls</span>
+<span class="ln"> 759</span>  <span>//   core 0: tells core 1 to go (through the FIFO)</span>
+<span class="ln"> 760</span>  <span>//   core 0 does balls [0, split) while core 1 does balls [split, n)</span>
+<span class="ln"> 761</span>  <span>//   core 0: waits for core 1 to say it&#x27;s done. core 1 sends back how</span>
+<span class="ln"> 762</span>  <span>//           long it took, like core 1 does in Hunter&#x27;s Mandelbrot demo</span>
+<span class="ln"> 763</span>  <span>//   core 0: draws the pegs, bars and text</span>
+<span class="ln"> 764</span>  <span>//</span>
+<span class="ln"> 765</span>  <span>// things both cores share: the histogram (hist_lock), the thunk DMA</span>
+<span class="ln"> 766</span>  <span>// (thunk_lock), and the frame buffer. if two balls from different cores</span>
+<span class="ln"> 767</span>  <span>// land in the same byte of the frame buffer at the same time, one pixel</span>
+<span class="ln"> 768</span>  <span>// can get lost for one frame, but you can&#x27;t see that so we left it</span>
+<span class="ln"> 769</span>  <span></span>
+<span class="ln"> 770</span>  <span>// which balls core 1 does this frame (core 0 sets these)</span>
+<span class="ln"> 771</span>  <span>volatile int core1_first = 0 ;</span>
+<span class="ln"> 772</span>  <span>volatile int core1_last  = 0 ;</span>
+<span class="ln"> 773</span>  <span></span>
+<span class="ln"> 774</span>  <span>// move, collide, count and draw balls first to last-1</span>
+<span class="ln"> 775</span>  <span>void animateBalls(int first, int last)</span>
+<span class="ln"> 776</span>  <span>{</span>
+<span class="ln"> 777</span>  <span>    for (int b = first; b &lt; last; b++) {</span>
+<span class="ln"> 778</span>  <span>        updateBallPosition(b) ;</span>
+<span class="ln"> 779</span>  <span>        checkPegCollision(b) ;</span>
+<span class="ln"> 780</span>  <span>        checkScreenEdges(b) ;</span>
+<span class="ln"> 781</span>  <span>        // if the ball just got past the bottom row it was respawned,</span>
+<span class="ln"> 782</span>  <span>        // so this draws it back at the top</span>
+<span class="ln"> 783</span>  <span>        drawBall(fix2int15(ball_x[b]), fix2int15(ball_y[b])) ;</span>
+<span class="ln"> 784</span>  <span>    }</span>
+<span class="ln"> 785</span>  <span>}</span>
+<span class="ln"> 786</span>  <span></span>
+<span class="ln"> 787</span>  <span>// ========================================</span>
+<span class="ln"> 788</span>  <span>// === core 1 main -- started in main below</span>
+<span class="ln"> 789</span>  <span>// ========================================</span>
+<span class="ln"> 790</span>  <span>void core1_main()</span>
+<span class="ln"> 791</span>  <span>{</span>
+<span class="ln"> 792</span>  <span>    while (1) {</span>
+<span class="ln"> 793</span>  <span>        // wait for core 0 to say go</span>
+<span class="ln"> 794</span>  <span>        multicore_fifo_pop_blocking() ;</span>
+<span class="ln"> 795</span>  <span></span>
+<span class="ln"> 796</span>  <span>        uint32_t begin_time = time_us_32() ;</span>
+<span class="ln"> 797</span>  <span>        animateBalls(core1_first, core1_last) ;</span>
+<span class="ln"> 798</span>  <span></span>
+<span class="ln"> 799</span>  <span>        // tell core 0 we&#x27;re done and how long it took (us)</span>
+<span class="ln"> 800</span>  <span>        multicore_fifo_push_blocking(time_us_32() - begin_time) ;</span>
+<span class="ln"> 801</span>  <span>    }</span>
+<span class="ln"> 802</span>  <span>}</span>
+<span class="ln"> 803</span>  <span></span>
+<span class="ln"> 804</span>  <span></span>
+<span class="ln"> 805</span>  <span>// ==================================================</span>
+<span class="ln"> 806</span>  <span>// === animation thread on core 0</span>
+<span class="ln"> 807</span>  <span>// ==================================================</span>
+<span class="ln"> 808</span>  <span>static PT_THREAD (protothread_anim(struct pt *pt))</span>
+<span class="ln"> 809</span>  <span>{</span>
+<span class="ln"> 810</span>  <span>    // Mark beginning of thread</span>
+<span class="ln"> 811</span>  <span>    PT_BEGIN(pt) ;</span>
+<span class="ln"> 812</span>  <span></span>
+<span class="ln"> 813</span>  <span>    static char encoder_text[40] ;</span>
+<span class="ln"> 814</span>  <span>    static char bounce_text[40] ;</span>
+<span class="ln"> 815</span>  <span>    static char time_text[40] ;</span>
+<span class="ln"> 816</span>  <span>    static char hist_text[80] ;</span>
+<span class="ln"> 817</span>  <span>    static char frame_text[40] ;</span>
+<span class="ln"> 818</span>  <span>    static char core_text[40] ;</span>
+<span class="ln"> 819</span>  <span></span>
+<span class="ln"> 820</span>  <span>    // how many frames missed 60 fps since boot, and how many more frames</span>
+<span class="ln"> 821</span>  <span>    // the LED should stay on</span>
+<span class="ln"> 822</span>  <span>    static int late_frames = 0 ;</span>
+<span class="ln"> 823</span>  <span>    static int led_frames_left = 0 ;</span>
+<span class="ln"> 824</span>  <span></span>
+<span class="ln"> 825</span>  <span>    // how long the last frame took (physics + drawing), in us</span>
+<span class="ln"> 826</span>  <span>    static uint32_t frame_time_us = 0 ;</span>
+<span class="ln"> 827</span>  <span></span>
+<span class="ln"> 828</span>  <span>    // how long each core spent on its balls, in us</span>
+<span class="ln"> 829</span>  <span>    static uint32_t core0_us = 0 ;</span>
+<span class="ln"> 830</span>  <span>    static uint32_t core1_us = 0 ;</span>
+<span class="ln"> 831</span>  <span></span>
+<span class="ln"> 832</span>  <span>    while (1) {</span>
+<span class="ln"> 833</span>  <span>        // Wait for the signal that the buffer&#x27;s changed</span>
+<span class="ln"> 834</span>  <span>        PT_YIELD_UNTIL(pt, draw_start_signal()) ;</span>
+<span class="ln"> 835</span>  <span></span>
+<span class="ln"> 836</span>  <span>        // start timing this frame</span>
+<span class="ln"> 837</span>  <span>        uint32_t frame_start = time_us_32() ;</span>
+<span class="ln"> 838</span>  <span></span>
+<span class="ln"> 839</span>  <span>        // Clear the buffer</span>
+<span class="ln"> 840</span>  <span>        clearLowFrame(0, BLACK) ;</span>
+<span class="ln"> 841</span>  <span></span>
+<span class="ln"> 842</span>  <span>        // check the button and the knob</span>
+<span class="ln"> 843</span>  <span>        checkButton() ;</span>
+<span class="ln"> 844</span>  <span>        applyEncoderClicks() ;</span>
+<span class="ln"> 845</span>  <span></span>
+<span class="ln"> 846</span>  <span>        // make the number of balls match the knob.</span>
+<span class="ln"> 847</span>  <span>        // fewer balls: the highest numbered balls just go away</span>
+<span class="ln"> 848</span>  <span>        if (balls_released &gt; num_balls) balls_released = num_balls ;</span>
+<span class="ln"> 849</span>  <span></span>
+<span class="ln"> 850</span>  <span>        // more balls: add BALLS_PER_FRAME this frame until we have enough</span>
+<span class="ln"> 851</span>  <span>        for (int i = 0; i &lt; BALLS_PER_FRAME &amp;&amp; balls_released &lt; num_balls; i++) {</span>
+<span class="ln"> 852</span>  <span>            spawnBall(balls_released) ;</span>
+<span class="ln"> 853</span>  <span>            balls_released++ ;</span>
+<span class="ln"> 854</span>  <span>        }</span>
+<span class="ln"> 855</span>  <span></span>
+<span class="ln"> 856</span>  <span>        // physics, collisions, walls, respawning and drawing the balls,</span>
+<span class="ln"> 857</span>  <span>        // split between the two cores</span>
+<span class="ln"> 858</span>  <span>        int split = balls_released / 2 ;</span>
+<span class="ln"> 859</span>  <span>        core1_first = split ;</span>
+<span class="ln"> 860</span>  <span>        core1_last  = balls_released ;</span>
+<span class="ln"> 861</span>  <span></span>
+<span class="ln"> 862</span>  <span>        // tell core 1 to go</span>
+<span class="ln"> 863</span>  <span>        multicore_fifo_push_blocking(1) ;</span>
+<span class="ln"> 864</span>  <span></span>
+<span class="ln"> 865</span>  <span>        uint32_t core0_start = time_us_32() ;</span>
+<span class="ln"> 866</span>  <span>        animateBalls(0, split) ;</span>
+<span class="ln"> 867</span>  <span>        core0_us = time_us_32() - core0_start ;</span>
+<span class="ln"> 868</span>  <span></span>
+<span class="ln"> 869</span>  <span>        // wait for core 1 to finish (it sends back its time)</span>
+<span class="ln"> 870</span>  <span>        core1_us = multicore_fifo_pop_blocking() ;</span>
+<span class="ln"> 871</span>  <span></span>
+<span class="ln"> 872</span>  <span>        // draw the pegs and the histogram</span>
+<span class="ln"> 873</span>  <span>        drawGaltonScene() ;</span>
+<span class="ln"> 874</span>  <span></span>
+<span class="ln"> 875</span>  <span>        // the two settings. the one the knob is changing has a &gt; in front.</span>
+<span class="ln"> 876</span>  <span>        // it&#x27;s also drawn in ORANGE, but with only 2 colors every color</span>
+<span class="ln"> 877</span>  <span>        // except BLACK looks the same, so the &gt; is what you actually see</span>
+<span class="ln"> 878</span>  <span>        sprintf(encoder_text, &quot;%c Balls: %d (animated %d)&quot;,</span>
+<span class="ln"> 879</span>  <span>                (mode == MODE_BALLS) ? &#x27;&gt;&#x27; : &#x27; &#x27;, num_balls, balls_released) ;</span>
+<span class="ln"> 880</span>  <span>        drawTextAscii(20, 20, encoder_text, (mode == MODE_BALLS) ? ORANGE : WHITE, BLACK) ;</span>
+<span class="ln"> 881</span>  <span></span>
+<span class="ln"> 882</span>  <span>        sprintf(bounce_text, &quot;%c Bounciness: %d.%02d&quot;,</span>
+<span class="ln"> 883</span>  <span>                (mode == MODE_BOUNCINESS) ? &#x27;&gt;&#x27; : &#x27; &#x27;, bounce_percent / 100, bounce_percent % 100) ;</span>
+<span class="ln"> 884</span>  <span>        drawTextAscii(20, 35, bounce_text, (mode == MODE_BOUNCINESS) ? ORANGE : WHITE, BLACK) ;</span>
+<span class="ln"> 885</span>  <span></span>
+<span class="ln"> 886</span>  <span>        drawTextAscii(20, 50, &quot;Knob: adjust  Button: next&quot;, CYAN, BLACK) ;</span>
+<span class="ln"> 887</span>  <span></span>
+<span class="ln"> 888</span>  <span>        // time since boot in seconds</span>
+<span class="ln"> 889</span>  <span>        sprintf(time_text, &quot;Time since boot: %d s&quot;, (int)(time_us_64() / 1000000)) ;</span>
+<span class="ln"> 890</span>  <span>        drawTextAscii(20, 70, time_text, MAGENTA, BLACK) ;</span>
+<span class="ln"> 891</span>  <span></span>
+<span class="ln"> 892</span>  <span>        sprintf(hist_text, &quot;Fallen since reset: %d&quot;, total_fallen) ;</span>
+<span class="ln"> 893</span>  <span>        drawTextAscii(20, 85, hist_text, GREEN, BLACK) ;</span>
+<span class="ln"> 894</span>  <span></span>
+<span class="ln"> 895</span>  <span>        // frame time compared to the 60 fps budget (16667 us). if it gets</span>
+<span class="ln"> 896</span>  <span>        // close to that the animation starts slowing down. this shows the</span>
+<span class="ln"> 897</span>  <span>        // previous frame&#x27;s time since this frame isn&#x27;t done yet</span>
+<span class="ln"> 898</span>  <span>        sprintf(frame_text, &quot;Frame: %lu us  Late: %d&quot;, (unsigned long)frame_time_us, late_frames) ;</span>
+<span class="ln"> 899</span>  <span>        drawTextAscii(20, 100, frame_text, YELLOW, BLACK) ;</span>
+<span class="ln"> 900</span>  <span></span>
+<span class="ln"> 901</span>  <span>        // time on each core, these should be about the same</span>
+<span class="ln"> 902</span>  <span>        sprintf(core_text, &quot;Core0: %lu us  Core1: %lu us&quot;, (unsigned long)core0_us, (unsigned long)core1_us) ;</span>
+<span class="ln"> 903</span>  <span>        drawTextAscii(20, 115, core_text, YELLOW, BLACK) ;</span>
+<span class="ln"> 904</span>  <span></span>
+<span class="ln"> 905</span>  <span>        // how long this whole frame took</span>
+<span class="ln"> 906</span>  <span>        frame_time_us = time_us_32() - frame_start ;</span>
+<span class="ln"> 907</span>  <span></span>
+<span class="ln"> 908</span>  <span>        // missed 60 fps? turn the LED on and keep it on for</span>
+<span class="ln"> 909</span>  <span>        // LED_HOLD_FRAMES frames so we can actually see it</span>
+<span class="ln"> 910</span>  <span>        if (frame_time_us &gt; FRAME_BUDGET_US) {</span>
+<span class="ln"> 911</span>  <span>            late_frames++ ;</span>
+<span class="ln"> 912</span>  <span>            led_frames_left = LED_HOLD_FRAMES ;</span>
+<span class="ln"> 913</span>  <span>        }</span>
+<span class="ln"> 914</span>  <span></span>
+<span class="ln"> 915</span>  <span>        if (led_frames_left &gt; 0) {</span>
+<span class="ln"> 916</span>  <span>            gpio_put(LED_PIN, 1) ;</span>
+<span class="ln"> 917</span>  <span>            led_frames_left-- ;</span>
+<span class="ln"> 918</span>  <span>        }</span>
+<span class="ln"> 919</span>  <span>        else {</span>
+<span class="ln"> 920</span>  <span>            gpio_put(LED_PIN, 0) ;</span>
+<span class="ln"> 921</span>  <span>        }</span>
+<span class="ln"> 922</span>  <span>     // NEVER exit while</span>
+<span class="ln"> 923</span>  <span>    } // END WHILE(1)</span>
+<span class="ln"> 924</span>  <span>  PT_END(pt) ;</span>
+<span class="ln"> 925</span>  <span>} // animation thread</span>
+<span class="ln"> 926</span>  <span></span>
+<span class="ln"> 927</span>  <span></span>
+<span class="ln"> 928</span>  <span>// ==================================================</span>
+<span class="ln"> 929</span>  <span>// === overclocking: 150 MHz -&gt; 300 MHz</span>
+<span class="ln"> 930</span>  <span>// ==================================================</span>
+<span class="ln"> 931</span>  <span>// we picked 300 MHz because it&#x27;s exactly 2x the normal 150 MHz. it has</span>
+<span class="ln"> 932</span>  <span>// to be a multiple of 150 MHz because the VGA PIO programs count clock</span>
+<span class="ln"> 933</span>  <span>// cycles. we multiply their clock dividers by VGA_CLK_MULT (see the .pio</span>
+<span class="ln"> 934</span>  <span>// files) so the monitor still gets a 25 MHz pixel clock</span>
+<span class="ln"> 935</span>  <span>//</span>
+<span class="ln"> 936</span>  <span>// two other things have to happen before we speed up:</span>
+<span class="ln"> 937</span>  <span>//  1. raise the core voltage from 1.10 V to 1.30 V so the chip is stable</span>
+<span class="ln"> 938</span>  <span>//     at 2x speed</span>
+<span class="ln"> 939</span>  <span>//  2. slow down the flash. the flash chip (where the program is stored)</span>
+<span class="ln"> 940</span>  <span>//     is rated for 133 MHz. its clock is sys_clk / CLKDIV, and with the</span>
+<span class="ln"> 941</span>  <span>//     default divider it would end up at 150 MHz, so we set CLKDIV = 4</span>
+<span class="ln"> 942</span>  <span>//     (75 MHz) first</span>
+<span class="ln"> 943</span>  <span>// these are the same settings from our ballmax test (ninaa26/ballmax),</span>
+<span class="ln"> 944</span>  <span>// which ran at 300 MHz on a Pico 2</span>
+<span class="ln"> 945</span>  <span>#define SYS_CLOCK_KHZ 300000</span>
+<span class="ln"> 946</span>  <span></span>
+<span class="ln"> 947</span>  <span>// this has to run from RAM, because the chip can&#x27;t read its program out</span>
+<span class="ln"> 948</span>  <span>// of flash while we&#x27;re changing the flash timing</span>
+<span class="ln"> 949</span>  <span>static void __no_inline_not_in_flash_func(slowFlashClock)(void)</span>
+<span class="ln"> 950</span>  <span>{</span>
+<span class="ln"> 951</span>  <span>    // wait until the flash isn&#x27;t selected (chip select is high)</span>
+<span class="ln"> 952</span>  <span>    while ((ioqspi_hw-&gt;io[1].status &amp; IO_QSPI_GPIO_QSPI_SS_STATUS_OUTTOPAD_BITS)</span>
+<span class="ln"> 953</span>  <span>           != IO_QSPI_GPIO_QSPI_SS_STATUS_OUTTOPAD_BITS) {</span>
+<span class="ln"> 954</span>  <span>        tight_loop_contents() ;</span>
+<span class="ln"> 955</span>  <span>    }</span>
+<span class="ln"> 956</span>  <span></span>
+<span class="ln"> 957</span>  <span>    qmi_hw-&gt;m[0].timing =</span>
+<span class="ln"> 958</span>  <span>          (1u &lt;&lt; QMI_M0_TIMING_COOLDOWN_LSB)</span>
+<span class="ln"> 959</span>  <span>        | (2u &lt;&lt; QMI_M0_TIMING_PAGEBREAK_LSB)</span>
+<span class="ln"> 960</span>  <span>        | (7u &lt;&lt; QMI_M0_TIMING_MIN_DESELECT_LSB)</span>
+<span class="ln"> 961</span>  <span>        | (2u &lt;&lt; QMI_M0_TIMING_RXDELAY_LSB)</span>
+<span class="ln"> 962</span>  <span>        | (4u &lt;&lt; QMI_M0_TIMING_CLKDIV_LSB) ;</span>
+<span class="ln"> 963</span>  <span></span>
+<span class="ln"> 964</span>  <span>    // reading from flash once makes the new timing kick in</span>
+<span class="ln"> 965</span>  <span>    (void)*(volatile uint32_t *)XIP_NOCACHE_NOALLOC_BASE ;</span>
+<span class="ln"> 966</span>  <span>}</span>
+<span class="ln"> 967</span>  <span></span>
+<span class="ln"> 968</span>  <span>void overclock()</span>
+<span class="ln"> 969</span>  <span>{</span>
+<span class="ln"> 970</span>  <span>    vreg_set_voltage(VREG_VOLTAGE_1_30) ;</span>
+<span class="ln"> 971</span>  <span>    busy_wait_us(10000) ;        // give the voltage time to settle</span>
+<span class="ln"> 972</span>  <span>    slowFlashClock() ;</span>
+<span class="ln"> 973</span>  <span>    set_sys_clock_khz(SYS_CLOCK_KHZ, true) ;</span>
+<span class="ln"> 974</span>  <span>}</span>
+<span class="ln"> 975</span>  <span></span>
+<span class="ln"> 976</span>  <span></span>
+<span class="ln"> 977</span>  <span>// ========================================</span>
+<span class="ln"> 978</span>  <span>// === main</span>
+<span class="ln"> 979</span>  <span>// ========================================</span>
+<span class="ln"> 980</span>  <span>int main()</span>
+<span class="ln"> 981</span>  <span>{</span>
+<span class="ln"> 982</span>  <span>    // overclock to 300 MHz</span>
+<span class="ln"> 983</span>  <span>    overclock() ;</span>
+<span class="ln"> 984</span>  <span></span>
+<span class="ln"> 985</span>  <span>    // initialize stio</span>
+<span class="ln"> 986</span>  <span>    stdio_init_all() ;</span>
+<span class="ln"> 987</span>  <span></span>
+<span class="ln"> 988</span>  <span>    // encoder A and B are inputs with pull-ups</span>
+<span class="ln"> 989</span>  <span>    gpio_init(ENCODER_A) ;</span>
+<span class="ln"> 990</span>  <span>    gpio_set_dir(ENCODER_A, GPIO_IN) ;</span>
+<span class="ln"> 991</span>  <span>    gpio_pull_up(ENCODER_A) ;</span>
+<span class="ln"> 992</span>  <span></span>
+<span class="ln"> 993</span>  <span>    gpio_init(ENCODER_B) ;</span>
+<span class="ln"> 994</span>  <span>    gpio_set_dir(ENCODER_B, GPIO_IN) ;</span>
+<span class="ln"> 995</span>  <span>    gpio_pull_up(ENCODER_B) ;</span>
+<span class="ln"> 996</span>  <span></span>
+<span class="ln"> 997</span>  <span>    // interrupt when A goes low</span>
+<span class="ln"> 998</span>  <span>    gpio_set_irq_enabled_with_callback(ENCODER_A, GPIO_IRQ_EDGE_FALL, true, &amp;encoder_callback) ;</span>
+<span class="ln"> 999</span>  <span></span>
+<span class="ln">1000</span>  <span>    // encoder button (pressed = LOW)</span>
+<span class="ln">1001</span>  <span>    gpio_init(BUTTON_PIN) ;</span>
+<span class="ln">1002</span>  <span>    gpio_set_dir(BUTTON_PIN, GPIO_IN) ;</span>
+<span class="ln">1003</span>  <span>    gpio_pull_up(BUTTON_PIN) ;</span>
+<span class="ln">1004</span>  <span></span>
+<span class="ln">1005</span>  <span>    // LED on the Pico</span>
+<span class="ln">1006</span>  <span>    gpio_init(LED_PIN) ;</span>
+<span class="ln">1007</span>  <span>    gpio_set_dir(LED_PIN, GPIO_OUT) ;</span>
+<span class="ln">1008</span>  <span></span>
+<span class="ln">1009</span>  <span>    // blink 10 times at startup (takes 10 seconds)</span>
+<span class="ln">1010</span>  <span>    for (int i = 0; i &lt; 10; i++) {</span>
+<span class="ln">1011</span>  <span>        gpio_put(LED_PIN, 1) ;</span>
+<span class="ln">1012</span>  <span>        sleep_ms(500) ;</span>
+<span class="ln">1013</span>  <span>        gpio_put(LED_PIN, 0) ;</span>
+<span class="ln">1014</span>  <span>        sleep_ms(500) ;</span>
+<span class="ln">1015</span>  <span>    }</span>
+<span class="ln">1016</span>  <span></span>
+<span class="ln">1017</span>  <span>    // initialize VGA</span>
+<span class="ln">1018</span>  <span>    initVGA() ;</span>
+<span class="ln">1019</span>  <span></span>
+<span class="ln">1020</span>  <span>    // sound</span>
+<span class="ln">1021</span>  <span>    initAudio() ;</span>
+<span class="ln">1022</span>  <span></span>
+<span class="ln">1023</span>  <span>    // Claim and initialize a spinlock</span>
+<span class="ln">1024</span>  <span>    hist_lock = spin_lock_init(spin_lock_claim_unused(true)) ;</span>
+<span class="ln">1025</span>  <span></span>
+<span class="ln">1026</span>  <span>    // where all the pegs go</span>
+<span class="ln">1027</span>  <span>    buildPegs() ;</span>
+<span class="ln">1028</span>  <span></span>
+<span class="ln">1029</span>  <span>    // start core 1</span>
+<span class="ln">1030</span>  <span>    multicore_reset_core1() ;</span>
+<span class="ln">1031</span>  <span>    multicore_launch_core1(&amp;core1_main) ;</span>
+<span class="ln">1032</span>  <span></span>
+<span class="ln">1033</span>  <span>    // add threads</span>
+<span class="ln">1034</span>  <span>    pt_add_thread(protothread_anim) ;</span>
+<span class="ln">1035</span>  <span></span>
+<span class="ln">1036</span>  <span>    // start scheduler</span>
+<span class="ln">1037</span>  <span>    pt_schedule_start ;</span>
+<span class="ln">1038</span>  <span>}</span>
+<span class="ln">1039</span>  <span class="ai">// ################### END AI-GENERATED CODE ###################</span></pre>
+<h3>A.2 Changes to Hunter's VGA library (unified diff against the course Animation_Demo)</h3>
+<p>Lines starting with <code>-</code> are Hunter's original; lines starting with <code>+</code> are ours. Everything not shown is unchanged from the course demo [4].</p>
+<h4>VGA/vga16_graphics_v3.h</h4><p class="sub">2-color change: commit 55ae204 (AI-generated)</p>
+<pre class="code diff">// ################## BEGIN AI-GENERATED CODE ##################
+<span class="">--- Hunter: VGA/vga16_graphics_v3.h</span>
+<span class="">+++ ours: VGA/vga16_graphics_v3.h</span>
+<span class="hdr">@@ -17,6 +17,11 @@</span>
+<span class="">  *  - PIO state machines 0, 1, and 2 on PIO instance 0</span>
+<span class="">  *  - 4 DMA channels </span>
+<span class="del">- *  - 2 x 153.6 kBytes of RAM (for doublebuffer pixel color data)</span>
+<span class="add">+ *  - 2 x 38.4 kBytes of RAM (for doublebuffer pixel color data)</span>
+<span class="">  *</span>
+<span class="add">+ * 2 COLORS (1 bit per pixel)</span>
+<span class="add">+ *  - each pixel is 1 bit: off = black, on = the color of the</span>
+<span class="add">+ *    pin in VGA_COLOR_PIN below</span>
+<span class="add">+ *  - the drawing functions still take the color names. BLACK turns</span>
+<span class="add">+ *    pixels off and any other color turns them on</span>
+<span class="">  */</span>
+<span class=""> </span>
+<span class="hdr">@@ -24,4 +29,9 @@</span>
+<span class=""> // Give the I/O pins that we&#x27;re using some names that make sense - usable in main()</span>
+<span class="">  enum vga_pins {HSYNC=16, VSYNC, LO_GRN, HI_GRN, BLUE_PIN, RED_PIN} ;</span>
+<span class="add">+</span>
+<span class="add">+// the color pin that &quot;on&quot; pixels light up. change this to change the color:</span>
+<span class="add">+//   LO_GRN   = dark green     HI_GRN  = green</span>
+<span class="add">+//   BLUE_PIN = blue           RED_PIN = red</span>
+<span class="add">+#define VGA_COLOR_PIN BLUE_PIN</span>
+<span class=""> </span>
+<span class=""> // We can only produce 16 (4-bit) colors, so let&#x27;s give them readable names - usable in main()</span>
+// ################### END AI-GENERATED CODE ###################</pre>
+<h4>VGA/vga16_graphics_v3.c</h4><p class="sub">2-color change: commit 55ae204 (AI-generated)</p>
+<pre class="code diff">// ################## BEGIN AI-GENERATED CODE ##################
+<span class="">--- Hunter: VGA/vga16_graphics_v3.c</span>
+<span class="">+++ ours: VGA/vga16_graphics_v3.c</span>
+<span class="hdr">@@ -70,9 +70,10 @@</span>
+<span class=""> #define H_ACTIVE   655    // (active + frontporch - 1) - one cycle delay for mov</span>
+<span class=""> #define V_ACTIVE   479    // (active - 1)</span>
+<span class="del">-#define RGB_ACTIVE 319    // (horizontal active)/2 - 1</span>
+<span class="del">-// #define RGB_ACTIVE 639 // change to this if 1 pixel/byte</span>
+<span class="add">+#define RGB_ACTIVE 639    // (horizontal active) - 1, the rgb loop runs once per pixel now</span>
+<span class=""> </span>
+<span class=""> // Length of the pixel array, and number of DMA transfers</span>
+<span class="del">-#define VGA_BUFFER_COUNT 153600 // Total pixels/2 (since we have 2 pixels per byte)</span>
+<span class="add">+// 2 colors: 1 bit per pixel, so 8 pixels per byte and 80 bytes per row</span>
+<span class="add">+// pixel x is bit (x % 8) of byte (x / 8), pixel 0 is the lowest bit</span>
+<span class="add">+#define VGA_BUFFER_COUNT 38400 // Total pixels/8 (since we have 8 pixels per byte)</span>
+<span class=""> </span>
+<span class=""> // ===============================</span>
+<span class="hdr">@@ -117,7 +118,4 @@</span>
+<span class=""> int buffer_type ;</span>
+<span class=""> </span>
+<span class="del">-// Bit masks for drawPixel routine</span>
+<span class="del">-#define TOPMASK 0b00001111</span>
+<span class="del">-#define BOTTOMMASK 0b11110000</span>
+<span class=""> </span>
+<span class=""> // For drawLine</span>
+<span class="hdr">@@ -172,5 +170,5 @@</span>
+<span class="">     hsync_program_init(pio, hsync_sm, hsync_offset, HSYNC);</span>
+<span class="">     vsync_program_init(pio, vsync_sm, vsync_offset, VSYNC);</span>
+<span class="del">-    rgb_program_init(pio, rgb_sm, rgb_offset, LO_GRN);</span>
+<span class="add">+    rgb_program_init(pio, rgb_sm, rgb_offset, VGA_COLOR_PIN);</span>
+<span class=""> </span>
+<span class="">     /////////////////////////////////////////////////////////////////////////////////////////////////////</span>
+<span class="hdr">@@ -358,17 +356,16 @@</span>
+<span class="">     if((x &gt; 639) | (x &lt; 0) | (y &gt; 479) | (y &lt; 0) ) return;</span>
+<span class=""> </span>
+<span class="del">-    // Which pixel is it?</span>
+<span class="del">-    // shift by one to get the byte (two pixels/byte)</span>
+<span class="del">-    //int pixel = (640 * y + x) &gt;&gt; 1;</span>
+<span class="del">-    char * draw_loc = (current_draw_buffer + ((640 * y + x) &gt;&gt; 1)) ;</span>
+<span class="del">-    // Is this pixel stored in the first 4 bits</span>
+<span class="del">-    // of the vga data array index, or the second</span>
+<span class="del">-    // 4 bits? Check, then mask.</span>
+<span class="del">-    // draws to the current_draw_buffer</span>
+<span class="del">-    if (x &amp; 1) {</span>
+<span class="del">-        *(draw_loc) = (*(draw_loc) &amp; TOPMASK) | (color &lt;&lt; 4) ;</span>
+<span class="add">+    // which byte is it? (8 pixels per byte, 80 bytes per row)</span>
+<span class="add">+    char * draw_loc = current_draw_buffer + 80 * y + (x / 8) ;</span>
+<span class="add">+    // which bit in that byte?</span>
+<span class="add">+    char bit = 1 &lt;&lt; (x % 8) ;</span>
+<span class="add">+</span>
+<span class="add">+    // only 2 colors now: BLACK turns the pixel off</span>
+<span class="add">+    // and any other color turns it on</span>
+<span class="add">+    if (color == BLACK) {</span>
+<span class="add">+        *(draw_loc) = *(draw_loc) &amp; ~bit ;</span>
+<span class="">     }</span>
+<span class="">     else {</span>
+<span class="del">-        *(draw_loc) = (*(draw_loc) &amp; BOTTOMMASK) | (color) ;</span>
+<span class="add">+        *(draw_loc) = *(draw_loc) | bit ;</span>
+<span class="">     }</span>
+<span class=""> }</span>
+<span class="hdr">@@ -409,30 +406,8 @@</span>
+<span class=""> // directly hitting the buffer memory for speed</span>
+<span class=""> void drawHLine(int x, int y, int w, char color) {</span>
+<span class="del">-  // range checks</span>
+<span class="del">-  if((x &gt;= _width) || (y &gt;= _height)) return;</span>
+<span class="del">-  if((x + w - 1) &gt;= _width)  w = _width  - x - 1;</span>
+<span class="del">-  if(w&lt;1) return ;</span>
+<span class="del">-  //</span>
+<span class="del">-  if(w == 1){</span>
+<span class="del">-    drawPixel(x,y,color);</span>
+<span class="del">-    return ;</span>
+<span class="del">-  }</span>
+<span class="del">-  //</span>
+<span class="del">-  short both_color = color | (color&lt;&lt;4) ;</span>
+<span class="del">-  // loner pixel at x -- align left with next byte boundary</span>
+<span class="del">-  if((x &amp; 1)) {</span>
+<span class="del">-    drawPixel(x,y,color);</span>
+<span class="del">-    x++ ;</span>
+<span class="del">-    w-- ;</span>
+<span class="del">-  }</span>
+<span class="del">-  // draw loner pixel at end and adjust width</span>
+<span class="del">-  if((w &amp; 1)){</span>
+<span class="del">-    drawPixel(x+w-1, y, color);</span>
+<span class="del">-    w-- ;</span>
+<span class="del">-  }</span>
+<span class="del">-  // draw rest of line</span>
+<span class="del">-  int len = (w&gt;&gt;1)  ;</span>
+<span class="del">-  if (len&gt;0  )  //&amp;&amp; len+x &lt; 640 &amp;&amp; y&lt;480</span>
+<span class="del">-    memset(current_draw_buffer+(320*y+(x&gt;&gt;1)), both_color, len) ;</span>
+<span class="add">+  // just do it one pixel at a time (drawPixel does the range checks)</span>
+<span class="add">+  for (int i = 0; i &lt; w; i++) {</span>
+<span class="add">+    drawPixel(x + i, y, color) ;</span>
+<span class="add">+  }</span>
+<span class=""> }</span>
+<span class=""> </span>
+<span class="hdr">@@ -1048,11 +1023,6 @@</span>
+<span class="">   char col[5];</span>
+<span class="">   int char_count = 0 ;</span>
+<span class="del">-  // get string start</span>
+<span class="del">-  char * draw_loc = (current_draw_buffer + ((640 * y + x) &gt;&gt; 1)) ;</span>
+<span class="">   // error check</span>
+<span class="">   if(x&lt;0 | y&lt;0 | y&gt;470 ) return 0;</span>
+<span class="del">-  // set up the possible values for any byte</span>
+<span class="del">-  char pix_value[4] = </span>
+<span class="del">-    {(bgcolor&lt;&lt;4 | bgcolor), (color&lt;&lt;4 | bgcolor), (bgcolor&lt;&lt;4 | color), (color&lt;&lt;4 | color)};</span>
+<span class="">   // </span>
+<span class="">   while (*str){</span>
+<span class="hdr">@@ -1063,13 +1033,14 @@</span>
+<span class="">       col[i] = pgm_read_byte(font+(c*5)+i) ;</span>
+<span class="">     }</span>
+<span class="add">+    // this font is stored by column, bit i of column j is</span>
+<span class="add">+    // pixel (j, i). column 5 is the blank space between letters</span>
+<span class="">     for (int i=0; i&lt;8; i++ ) {   </span>
+<span class="del">-      // each two pixels is one byte, so write 3 bytes</span>
+<span class="del">-      // using the value of &#x27;col&#x27; to index into the pixel table</span>
+<span class="del">-      // then do a lot of bit shffling to transpose the character</span>
+<span class="del">-        *(draw_loc+i*320) =   pix_value[(((col[0]&gt;&gt;i)&amp;0x01)&lt;&lt;1) | (((col[1]&gt;&gt;i)&amp;0x01))] ;</span>
+<span class="del">-        *(draw_loc+i*320+1) = pix_value[(((col[2]&gt;&gt;i)&amp;0x01)&lt;&lt;1) | (((col[3]&gt;&gt;i)&amp;0x01))] ;</span>
+<span class="del">-        *(draw_loc+i*320+2) = pix_value[(((col[4]&gt;&gt;i)&amp;0x01)&lt;&lt;1) ] ;   </span>
+<span class="del">-    }</span>
+<span class="del">-    draw_loc += 3 ;</span>
+<span class="add">+      for (int j=0; j&lt;6; j++) {</span>
+<span class="add">+        if (j &lt; 5 &amp;&amp; ((col[j] &gt;&gt; i) &amp; 1))</span>
+<span class="add">+          drawPixel(x+j, y+i, color) ;</span>
+<span class="add">+        else</span>
+<span class="add">+          drawPixel(x+j, y+i, bgcolor) ;</span>
+<span class="add">+      }</span>
+<span class="add">+    }</span>
+<span class="">     x += 6 ;</span>
+<span class="">   }     </span>
+<span class="hdr">@@ -1081,29 +1052,23 @@</span>
+<span class=""> //</span>
+<span class=""> int drawTextAscii(short x, short y, char * str, char color, char bgcolor){</span>
+<span class="del">-  // get string start</span>
+<span class="">   int char_count = 0 ;</span>
+<span class="del">-  char * draw_loc = (current_draw_buffer + ((640 * y + x) &gt;&gt; 1)) ;</span>
+<span class="">   // error check</span>
+<span class="">   if(x&lt;0 | y&lt;0 | y&gt;470) return 0;</span>
+<span class="del">-  // set up the possible values for any byte</span>
+<span class="del">-  char pix_value[4] = </span>
+<span class="del">-    {(bgcolor&lt;&lt;4 | bgcolor), (color&lt;&lt;4 | bgcolor), (bgcolor&lt;&lt;4 | color), (color&lt;&lt;4 | color)};</span>
+<span class="">   // holds a line of the char bit map</span>
+<span class="">   unsigned char line; </span>
+<span class="">   while (*str){</span>
+<span class="">     if((x+6 &gt; 639)) return char_count ;</span>
+<span class="del">-    // s</span>
+<span class="">     char c = (*str++) ;    </span>
+<span class="">     char_count++ ;</span>
+<span class="">     for (int i=0; i&lt;7; i++ ) {   </span>
+<span class="">       line = pgm_read_byte(asciifont+((int)c*7)+i);</span>
+<span class="del">-      // each two pixels is one byte, so write 4 bytes</span>
+<span class="del">-      // using the value of &#x27;line&#x27; to index into the pixel table//</span>
+<span class="del">-        *(draw_loc+i*320) =   pix_value[(line&gt;&gt;6) &amp; 0x03] ;</span>
+<span class="del">-        *(draw_loc+i*320+1) = pix_value[(line&gt;&gt;4) &amp; 0x03] ; //draw_loc+i*320</span>
+<span class="del">-        *(draw_loc+i*320+2) = pix_value[(line&gt;&gt;2) &amp; 0x03] ;</span>
+<span class="del">-        //*(draw_loc+i*320+3) = pix_value[(line) &amp; 0x03] ;     </span>
+<span class="del">-    }</span>
+<span class="del">-    draw_loc += 3 ;</span>
+<span class="add">+      // 6 pixels across, bit 7 of &#x27;line&#x27; is the leftmost one</span>
+<span class="add">+      for (int j=0; j&lt;6; j++) {</span>
+<span class="add">+        if (line &amp; (0x80 &gt;&gt; j))</span>
+<span class="add">+          drawPixel(x+j, y+i, color) ;</span>
+<span class="add">+        else</span>
+<span class="add">+          drawPixel(x+j, y+i, bgcolor) ;</span>
+<span class="add">+      }</span>
+<span class="add">+    }</span>
+<span class="">     x += 6 ;</span>
+<span class="">   }</span>
+<span class="hdr">@@ -1115,12 +1080,7 @@</span>
+<span class=""> //</span>
+<span class=""> int drawTextTiny8(short x, short y, char * str, char color, char bgcolor){</span>
+<span class="del">-  // get string start</span>
+<span class="">   int char_count = 0 ;</span>
+<span class="del">-  char * draw_loc = (current_draw_buffer + ((640 * y + x) &gt;&gt; 1)) ;</span>
+<span class="">   // error check</span>
+<span class="">   if(x&lt;0 | y&lt;0 | y&gt;470) return 0;</span>
+<span class="del">-  // set up the possible values for any byte</span>
+<span class="del">-  char pix_value[4] = </span>
+<span class="del">-    {(bgcolor&lt;&lt;4 | bgcolor), (color&lt;&lt;4 | bgcolor), (bgcolor&lt;&lt;4 | color), (color&lt;&lt;4 | color)};</span>
+<span class="">   // holds a line of the char bit map</span>
+<span class="">   unsigned char line; </span>
+<span class="hdr">@@ -1132,12 +1092,12 @@</span>
+<span class="">     for (int i=0; i&lt;8; i++ ) {   </span>
+<span class="">       line = pgm_read_byte(TinyFont+((int)c*8)+i);</span>
+<span class="del">-      // each two pixels is one byte, so write 4 bytes</span>
+<span class="del">-      // using the value of &#x27;line&#x27; to index into the pixel table//</span>
+<span class="del">-        *(draw_loc+i*320) =   pix_value[(line&gt;&gt;6) &amp; 0x03] ;</span>
+<span class="del">-        *(draw_loc+i*320+1) = pix_value[(line&gt;&gt;4) &amp; 0x03] ; //draw_loc+i*320</span>
+<span class="del">-        *(draw_loc+i*320+2) = pix_value[(line&gt;&gt;2) &amp; 0x03] ;</span>
+<span class="del">-        *(draw_loc+i*320+3) = pix_value[(line) &amp; 0x03] ;     </span>
+<span class="del">-    }</span>
+<span class="del">-    draw_loc += 4 ;</span>
+<span class="add">+      // 8 pixels across, bit 7 of &#x27;line&#x27; is the leftmost one</span>
+<span class="add">+      for (int j=0; j&lt;8; j++) {</span>
+<span class="add">+        if (line &amp; (0x80 &gt;&gt; j))</span>
+<span class="add">+          drawPixel(x+j, y+i, color) ;</span>
+<span class="add">+        else</span>
+<span class="add">+          drawPixel(x+j, y+i, bgcolor) ;</span>
+<span class="add">+      }</span>
+<span class="add">+    }</span>
+<span class="">     x += 8 ;</span>
+<span class="">   }</span>
+<span class="hdr">@@ -1148,11 +1108,6 @@</span>
+<span class=""> int drawTextVGA437(short x, short y, char * str, char color, char bgcolor){</span>
+<span class="">   int char_count = 0 ;</span>
+<span class="del">-  // get string start</span>
+<span class="del">-  char * draw_loc = (current_draw_buffer + ((640 * y + x) &gt;&gt; 1)) ;</span>
+<span class="">   // error check</span>
+<span class="">   if(x&lt;0 | y&lt;0 | x&gt;630 | y&gt;463) return 0;</span>
+<span class="del">-  // set up the possible values for any byte</span>
+<span class="del">-  char pix_value[4] = </span>
+<span class="del">-    {(bgcolor&lt;&lt;4 | bgcolor), (color&lt;&lt;4 | bgcolor), (bgcolor&lt;&lt;4 | color), (color&lt;&lt;4 | color)};</span>
+<span class="">   // holds a line of the char bit map</span>
+<span class="">   unsigned char line; </span>
+<span class="hdr">@@ -1163,12 +1118,12 @@</span>
+<span class="">     for (int i=0; i&lt;16; i++ ) {   </span>
+<span class="">       line = pgm_read_byte(bigFont+((int)c*16)+i);</span>
+<span class="del">-      // each two pixels is one byte, so write 4 bytes</span>
+<span class="del">-      // using the value of &#x27;line&#x27; to index into the pixel table//</span>
+<span class="del">-        *(draw_loc+i*320) =   pix_value[(line&gt;&gt;6) &amp; 0x03] ;</span>
+<span class="del">-        *(draw_loc+i*320+1) = pix_value[(line&gt;&gt;4) &amp; 0x03] ; //draw_loc+i*320</span>
+<span class="del">-        *(draw_loc+i*320+2) = pix_value[(line&gt;&gt;2) &amp; 0x03] ;</span>
+<span class="del">-        *(draw_loc+i*320+3) = pix_value[(line) &amp; 0x03] ;     </span>
+<span class="del">-    }</span>
+<span class="del">-    draw_loc += 4 ;</span>
+<span class="add">+      // 8 pixels across, bit 7 of &#x27;line&#x27; is the leftmost one</span>
+<span class="add">+      for (int j=0; j&lt;8; j++) {</span>
+<span class="add">+        if (line &amp; (0x80 &gt;&gt; j))</span>
+<span class="add">+          drawPixel(x+j, y+i, color) ;</span>
+<span class="add">+        else</span>
+<span class="add">+          drawPixel(x+j, y+i, bgcolor) ;</span>
+<span class="add">+      }</span>
+<span class="add">+    }</span>
+<span class="">     x += 8 ;</span>
+<span class="">   }</span>
+<span class="hdr">@@ -1181,12 +1136,7 @@</span>
+<span class=""> int drawTextArial24(short x, short y, char * str, char color, char bgcolor){</span>
+<span class="">   int char_count = 0 ;</span>
+<span class="del">-  // get string start</span>
+<span class="del">-  char * draw_loc = (current_draw_buffer + ((640 * y + x) &gt;&gt; 1)) ;</span>
+<span class="">   // error check</span>
+<span class="">   if(x&lt;0 | y&lt;0 | y&gt;455 ) return 0;</span>
+<span class="del">-  // set up the possible values for any byte</span>
+<span class="del">-  char pix_value[4] = </span>
+<span class="del">-    {(bgcolor&lt;&lt;4 | bgcolor), (color&lt;&lt;4 | bgcolor), (bgcolor&lt;&lt;4 | color), (color&lt;&lt;4 | color)};</span>
+<span class="del">-  // holds a line of the char bit map</span>
+<span class="add">+  // holds a line of the char bit map (16 pixels = two bytes)</span>
+<span class="">   unsigned short line; </span>
+<span class="">   while (*str){</span>
+<span class="hdr">@@ -1196,20 +1146,14 @@</span>
+<span class="">     char_count++ ; </span>
+<span class="">     for (int i=0; i&lt;24; i++ ) {   </span>
+<span class="del">-      line = pgm_read_byte(Arial_round_16x24+((int)c*48)+2*i);</span>
+<span class="del">-      // each two pixels is one byte, so write 4 bytes</span>
+<span class="del">-      // using the value of &#x27;line&#x27; to index into the pixel table//</span>
+<span class="del">-        *(draw_loc+i*320) =   pix_value[(line&gt;&gt;6) &amp; 0x03] ;</span>
+<span class="del">-        *(draw_loc+i*320+1) = pix_value[(line&gt;&gt;4) &amp; 0x03] ; //draw_loc+i*320</span>
+<span class="del">-        *(draw_loc+i*320+2) = pix_value[(line&gt;&gt;2) &amp; 0x03] ;</span>
+<span class="del">-        *(draw_loc+i*320+3) = pix_value[(line) &amp; 0x03] ;  </span>
+<span class="del">-      line = pgm_read_byte(Arial_round_16x24+((int)c*48)+2*i+1);</span>
+<span class="del">-      // each two pixels is one byte, so write 4 bytes</span>
+<span class="del">-      // using the value of &#x27;line&#x27; to index into the pixel table//</span>
+<span class="del">-        *(draw_loc+i*320+4) = pix_value[(line&gt;&gt;6) &amp; 0x03] ;</span>
+<span class="del">-        *(draw_loc+i*320+5) = pix_value[(line&gt;&gt;4) &amp; 0x03] ; //draw_loc+i*320</span>
+<span class="del">-        *(draw_loc+i*320+6) = pix_value[(line&gt;&gt;2) &amp; 0x03] ;</span>
+<span class="del">-        *(draw_loc+i*320+7) = pix_value[(line) &amp; 0x03] ;     </span>
+<span class="del">-    }</span>
+<span class="del">-    draw_loc += 8 ;</span>
+<span class="add">+      line = (pgm_read_byte(Arial_round_16x24+((int)c*48)+2*i) &lt;&lt; 8) |</span>
+<span class="add">+              pgm_read_byte(Arial_round_16x24+((int)c*48)+2*i+1) ;</span>
+<span class="add">+      // 16 pixels across, bit 15 of &#x27;line&#x27; is the leftmost one</span>
+<span class="add">+      for (int j=0; j&lt;16; j++) {</span>
+<span class="add">+        if (line &amp; (0x8000 &gt;&gt; j))</span>
+<span class="add">+          drawPixel(x+j, y+i, color) ;</span>
+<span class="add">+        else</span>
+<span class="add">+          drawPixel(x+j, y+i, bgcolor) ;</span>
+<span class="add">+      }</span>
+<span class="add">+    }</span>
+<span class="">     x += 16 ;</span>
+<span class="">   }</span>
+<span class="hdr">@@ -1220,12 +1164,7 @@</span>
+<span class=""> int drawTextGrotesk32(short x, short y, char * str, char color, char bgcolor){</span>
+<span class="">   int char_count = 0 ;</span>
+<span class="del">-  // get string start</span>
+<span class="del">-  char * draw_loc = (current_draw_buffer + ((640 * y + x) &gt;&gt; 1)) ;</span>
+<span class="">   // error check</span>
+<span class="">   if(x&lt;0 | y&lt;0 | y&gt;479-32 ) return 0 ; //(x+16*strlen(str)&gt;639)</span>
+<span class="del">-  // set up the possible values for any byte</span>
+<span class="del">-  char pix_value[4] = </span>
+<span class="del">-    {(bgcolor&lt;&lt;4 | bgcolor), (color&lt;&lt;4 | bgcolor), (bgcolor&lt;&lt;4 | color), (color&lt;&lt;4 | color)};</span>
+<span class="del">-  // holds a line of the char bit map</span>
+<span class="add">+  // holds a line of the char bit map (16 pixels = two bytes)</span>
+<span class="">   unsigned short line; </span>
+<span class="">   while (*str){</span>
+<span class="hdr">@@ -1235,20 +1174,14 @@</span>
+<span class="">     char_count++ ; </span>
+<span class="">     for (int i=0; i&lt;31; i++ ) {   </span>
+<span class="del">-      line = pgm_read_byte(Grotesk16x32+((int)c*64)+2*i);</span>
+<span class="del">-      // each two pixels is one byte, so write 4 bytes</span>
+<span class="del">-      // using the value of &#x27;line&#x27; to index into the pixel table//</span>
+<span class="del">-        *(draw_loc+i*320) =   pix_value[(line&gt;&gt;6) &amp; 0x03] ;</span>
+<span class="del">-        *(draw_loc+i*320+1) = pix_value[(line&gt;&gt;4) &amp; 0x03] ; //draw_loc+i*320</span>
+<span class="del">-        *(draw_loc+i*320+2) = pix_value[(line&gt;&gt;2) &amp; 0x03] ;</span>
+<span class="del">-        *(draw_loc+i*320+3) = pix_value[(line) &amp; 0x03] ;  </span>
+<span class="del">-      line = pgm_read_byte(Grotesk16x32+((int)c*64)+2*i+1);</span>
+<span class="del">-      // each two pixels is one byte, so write 4 bytes</span>
+<span class="del">-      // using the value of &#x27;line&#x27; to index into the pixel table//</span>
+<span class="del">-        *(draw_loc+i*320+4) = pix_value[(line&gt;&gt;6) &amp; 0x03] ;</span>
+<span class="del">-        *(draw_loc+i*320+5) = pix_value[(line&gt;&gt;4) &amp; 0x03] ; //draw_loc+i*320</span>
+<span class="del">-        *(draw_loc+i*320+6) = pix_value[(line&gt;&gt;2) &amp; 0x03] ;</span>
+<span class="del">-        *(draw_loc+i*320+7) = pix_value[(line) &amp; 0x03] ;     </span>
+<span class="del">-    }</span>
+<span class="del">-    draw_loc += 8 ;</span>
+<span class="add">+      line = (pgm_read_byte(Grotesk16x32+((int)c*64)+2*i) &lt;&lt; 8) |</span>
+<span class="add">+              pgm_read_byte(Grotesk16x32+((int)c*64)+2*i+1) ;</span>
+<span class="add">+      // 16 pixels across, bit 15 of &#x27;line&#x27; is the leftmost one</span>
+<span class="add">+      for (int j=0; j&lt;16; j++) {</span>
+<span class="add">+        if (line &amp; (0x8000 &gt;&gt; j))</span>
+<span class="add">+          drawPixel(x+j, y+i, color) ;</span>
+<span class="add">+        else</span>
+<span class="add">+          drawPixel(x+j, y+i, bgcolor) ;</span>
+<span class="add">+      }</span>
+<span class="add">+    }</span>
+<span class="">     x +=16 ;</span>
+<span class="">   }</span>
+<span class="hdr">@@ -1277,14 +1210,15 @@</span>
+<span class=""> void clearRect(short x1, short y1, short x2, short y2, short c) {</span>
+<span class="">   for(int i=y1; i&lt;y2; i++){</span>
+<span class="del">-    memset(current_draw_buffer+320*i+(x1&gt;&gt;1), c | (c&lt;&lt;4), (x2-x1)&gt;&gt;1) ;</span>
+<span class="add">+    drawHLine(x1, i, x2-x1, c) ;</span>
+<span class="">   };</span>
+<span class=""> }</span>
+<span class=""> //</span>
+<span class="add">+// one byte is 8 pixels now, 0x00 = all off (BLACK) and 0xFF = all on</span>
+<span class=""> void clearLowFrame(short top, short c) {</span>
+<span class="del">-    memset((current_draw_buffer+320*top), c | (c&lt;&lt;4), (VGA_BUFFER_COUNT-320*top) );</span>
+<span class="add">+    memset((current_draw_buffer+80*top), (c == BLACK) ? 0x00 : 0xFF, (VGA_BUFFER_COUNT-80*top) );</span>
+<span class=""> }</span>
+<span class=""> // region from y1 to y2 with y1 &lt; y2</span>
+<span class=""> void clearRegion(short y1, short y2, short c) {</span>
+<span class="del">-  memset((current_draw_buffer+320*y1), c | (c&lt;&lt;4), (320*(y2-y1)) );</span>
+<span class="add">+  memset((current_draw_buffer+80*y1), (c == BLACK) ? 0x00 : 0xFF, (80*(y2-y1)) );</span>
+<span class=""> }</span>
+<span class=""> </span>
+<span class="hdr">@@ -1331,17 +1265,9 @@</span>
+<span class=""> // but remember there are two buffers!</span>
+<span class=""> short readPixel(short x, short y) {</span>
+<span class="del">-  // Which pixel is it?</span>
+<span class="del">-  int pixel = ((640 * y) + x)&gt;&gt;1 ;</span>
+<span class="del">-  short color ;</span>
+<span class="del">-  // Is this pixel stored in the first 4 bits</span>
+<span class="del">-  // of the vga data array index, or the second</span>
+<span class="del">-  // 4 bits? Check, then mask.</span>
+<span class="del">-  if (x &amp; 1) {</span>
+<span class="del">-      color = *(current_draw_buffer+pixel) &gt;&gt; 4 ;</span>
+<span class="del">-  }</span>
+<span class="del">-  else {</span>
+<span class="del">-      color = *(current_draw_buffer+pixel)&amp; 0xf  ;</span>
+<span class="del">-  }</span>
+<span class="del">-  return color ;</span>
+<span class="add">+  // find the byte and the bit, same as drawPixel</span>
+<span class="add">+  char * draw_loc = current_draw_buffer + 80 * y + (x / 8) ;</span>
+<span class="add">+  int on = (*(draw_loc) &gt;&gt; (x % 8)) &amp; 1 ;</span>
+<span class="add">+  // with 2 colors all we know is off (BLACK) or on (not black)</span>
+<span class="add">+  return on ? WHITE : BLACK ;</span>
+<span class=""> }</span>
+<span class="">   </span>
+// ################### END AI-GENERATED CODE ###################</pre>
+<h4>VGA/rgb.pio</h4><p class="sub">2-color change: commit 55ae204 (AI-generated); clock divider x VGA_CLK_MULT: commit c5c1f25 (AI use: ___)</p>
+<pre class="code diff">// ################## BEGIN AI-GENERATED CODE ##################
+<span class="">--- Hunter: VGA/rgb.pio</span>
+<span class="">+++ ours: VGA/rgb.pio</span>
+<span class="hdr">@@ -3,16 +3,16 @@</span>
+<span class=""> ; RGB generation for VGA driver</span>
+<span class=""> ; mod by Bruce Land for 16 colors</span>
+<span class="add">+; changed for 2 colors: 1 bit per pixel, on one color pin</span>
+<span class=""> </span>
+<span class=""> ; Program name</span>
+<span class=""> .program rgb</span>
+<span class="del">-; define the pixel hold times which depend on clock freq</span>
+<span class="del">-; pixel1hold should be 5 for 150 MHz  (4 for 125 MHz)</span>
+<span class="del">-; pixel2hold should be 3 for 150 MHz  (2 for 125 MHz)</span>
+<span class="del">-.define pixel1hold 5</span>
+<span class="del">-.define pixel2hold 3</span>
+<span class="add">+; one pixel is 6 cycles at 150 MHz (25 MHz pixel clock)</span>
+<span class="add">+; &#x27;out&#x27; takes 1 cycle + pixelhold, then &#x27;jmp&#x27; takes 1</span>
+<span class="add">+.define pixelhold 4</span>
+<span class=""> .define PUBLIC vid_freq 150</span>
+<span class=""> </span>
+<span class=""> pull block 					; Pull from FIFO to OSR (only once)</span>
+<span class=""> mov y, osr 					; Copy value from OSR to y scratch register</span>
+<span class="add">+out null, 32				; empty the OSR so the next &#x27;out&#x27; pulls in pixels</span>
+<span class=""> .wrap_target</span>
+<span class=""> </span>
+<span class="hdr">@@ -23,7 +23,6 @@</span>
+<span class=""> </span>
+<span class=""> colorout:</span>
+<span class="del">-	pull block				; Pull color value</span>
+<span class="del">-	out pins, 4	[pixel1hold]	; Push out to pins (first pixel)</span>
+<span class="del">-	out pins, 4	[pixel2hold]	; Push out to pins (next pixel)</span>
+<span class="add">+	out pins, 1	[pixelhold]	; one pixel&#x27;s bit to the color pin</span>
+<span class="add">+	                        ; (autopull grabs the next byte every 8 pixels)</span>
+<span class=""> 	jmp x-- colorout		; Stay here thru horizontal active mode</span>
+<span class=""> </span>
+<span class="hdr">@@ -31,4 +30,11 @@</span>
+<span class=""> </span>
+<span class=""> % c-sdk {</span>
+<span class="add">+#include &quot;hardware/clocks.h&quot;</span>
+<span class="add">+// system clock / 150 MHz, so 1 at 150 MHz and 2 at 300 MHz.</span>
+<span class="add">+// the dividers below were set for 150 MHz, so we multiply</span>
+<span class="add">+// them by this to keep the 25 MHz pixel clock when overclocked</span>
+<span class="add">+#ifndef VGA_CLK_MULT</span>
+<span class="add">+#define VGA_CLK_MULT (clock_get_hz(clk_sys) / 150000000)</span>
+<span class="add">+#endif</span>
+<span class=""> static inline void rgb_program_init(PIO pio, uint sm, uint offset, uint pin) {</span>
+<span class=""> </span>
+<span class="hdr">@@ -39,11 +45,17 @@</span>
+<span class="">     pio_sm_config c = rgb_program_get_default_config(offset);</span>
+<span class=""> </span>
+<span class="del">-    // Map the state machine&#x27;s SET and OUT pin group to three pins, the `pin`</span>
+<span class="del">-    // parameter to this function is the lowest one. These groups overlap.</span>
+<span class="del">-    sm_config_set_set_pins(&amp;c, pin, 4);</span>
+<span class="del">-    sm_config_set_out_pins(&amp;c, pin, 4);</span>
+<span class="add">+    // Map the state machine&#x27;s SET and OUT pin group to one pin, the</span>
+<span class="add">+    // color pin (the `pin` parameter to this function)</span>
+<span class="add">+    sm_config_set_set_pins(&amp;c, pin, 1);</span>
+<span class="add">+    sm_config_set_out_pins(&amp;c, pin, 1);</span>
+<span class="add">+</span>
+<span class="add">+    // autopull: shift right (pixel 0 is the lowest bit of a byte)</span>
+<span class="add">+    // and pull the next byte from the FIFO after 8 pixels</span>
+<span class="add">+    sm_config_set_out_shift(&amp;c, true, true, 8);</span>
+<span class=""> </span>
+<span class="">     // Set clock division (Commented out, this one runs at full speed)</span>
+<span class="">     // sm_config_set_clkdiv(&amp;c, 5) ;</span>
+<span class="add">+    // full speed at 150 MHz, divide by 2 at 300 MHz</span>
+<span class="add">+    sm_config_set_clkdiv(&amp;c, VGA_CLK_MULT) ;</span>
+<span class=""> </span>
+<span class="">     // longer FIFO to avoid bursty data</span>
+<span class="hdr">@@ -51,11 +63,9 @@</span>
+<span class=""> </span>
+<span class="">     // Set this pin&#x27;s GPIO function (connect PIO to the pad)</span>
+<span class="add">+    // (we don&#x27;t set up the other 3 color pins so they just stay off)</span>
+<span class="">     pio_gpio_init(pio, pin);</span>
+<span class="del">-    pio_gpio_init(pio, pin+1);</span>
+<span class="del">-    pio_gpio_init(pio, pin+2);</span>
+<span class="del">-    pio_gpio_init(pio, pin+3);</span>
+<span class="">     </span>
+<span class="del">-    // Set the pin direction to output at the PIO (3 pins)</span>
+<span class="del">-    pio_sm_set_consecutive_pindirs(pio, sm, pin, 4, true);</span>
+<span class="add">+    // Set the pin direction to output at the PIO (1 pin)</span>
+<span class="add">+    pio_sm_set_consecutive_pindirs(pio, sm, pin, 1, true);</span>
+<span class=""> </span>
+<span class="">     // Load our configuration, and jump to the start of the program</span>
+// ################### END AI-GENERATED CODE ###################</pre>
+<h4>VGA/hsync.pio</h4><p class="sub">clock divider x VGA_CLK_MULT: commit c5c1f25 (AI use: ___)</p>
+<pre class="code diff">// ################## BEGIN AI-GENERATED CODE ##################
+<span class="">--- Hunter: VGA/hsync.pio</span>
+<span class="">+++ ours: VGA/hsync.pio</span>
+<span class="hdr">@@ -41,4 +41,11 @@</span>
+<span class=""> </span>
+<span class=""> % c-sdk {</span>
+<span class="add">+#include &quot;hardware/clocks.h&quot;</span>
+<span class="add">+// system clock / 150 MHz, so 1 at 150 MHz and 2 at 300 MHz.</span>
+<span class="add">+// the dividers below were set for 150 MHz, so we multiply</span>
+<span class="add">+// them by this to keep the 25 MHz pixel clock when overclocked</span>
+<span class="add">+#ifndef VGA_CLK_MULT</span>
+<span class="add">+#define VGA_CLK_MULT (clock_get_hz(clk_sys) / 150000000)</span>
+<span class="add">+#endif</span>
+<span class=""> static inline void hsync_program_init(PIO pio, uint sm, uint offset, uint pin) {</span>
+<span class=""> </span>
+<span class="hdr">@@ -54,5 +61,5 @@</span>
+<span class=""> </span>
+<span class="">     // Set clock division (div by 6 for 25 MHz state machine on rp2350)</span>
+<span class="del">-    sm_config_set_clkdiv(&amp;c, 6) ;</span>
+<span class="add">+    sm_config_set_clkdiv(&amp;c, 6 * VGA_CLK_MULT) ;</span>
+<span class=""> </span>
+<span class="">     // Set this pin&#x27;s GPIO function (connect PIO to the pad)</span>
+// ################### END AI-GENERATED CODE ###################</pre>
+<h4>VGA/vsync.pio</h4><p class="sub">clock divider x VGA_CLK_MULT: commit c5c1f25 (AI use: ___)</p>
+<pre class="code diff">// ################## BEGIN AI-GENERATED CODE ##################
+<span class="">--- Hunter: VGA/vsync.pio</span>
+<span class="">+++ ours: VGA/vsync.pio</span>
+<span class="hdr">@@ -51,4 +51,11 @@</span>
+<span class=""> </span>
+<span class=""> % c-sdk {</span>
+<span class="add">+#include &quot;hardware/clocks.h&quot;</span>
+<span class="add">+// system clock / 150 MHz, so 1 at 150 MHz and 2 at 300 MHz.</span>
+<span class="add">+// the dividers below were set for 150 MHz, so we multiply</span>
+<span class="add">+// them by this to keep the 25 MHz pixel clock when overclocked</span>
+<span class="add">+#ifndef VGA_CLK_MULT</span>
+<span class="add">+#define VGA_CLK_MULT (clock_get_hz(clk_sys) / 150000000)</span>
+<span class="add">+#endif</span>
+<span class=""> static inline void vsync_program_init(PIO pio, uint sm, uint offset, uint pin) {</span>
+<span class=""> </span>
+<span class="hdr">@@ -65,5 +72,5 @@</span>
+<span class=""> </span>
+<span class="">     // Set clock division (div by 6 for 25 MHz state machine on rp2350)</span>
+<span class="del">-    sm_config_set_clkdiv(&amp;c, 6) ;</span>
+<span class="add">+    sm_config_set_clkdiv(&amp;c, 6 * VGA_CLK_MULT) ;</span>
+<span class=""> </span>
+<span class="">     // Set this pin&#x27;s GPIO function (connect PIO to the pad)</span>
+// ################### END AI-GENERATED CODE ###################</pre>
