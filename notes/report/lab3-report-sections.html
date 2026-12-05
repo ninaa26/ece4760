@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lab 3 report: missing sections</title>
+<style>
+  body { font-family: Arial, Helvetica, sans-serif; max-width: 860px; margin: 2em auto; padding: 0 16px; line-height: 1.45; color: #111; background: #fff; }
+  h1 { font-size: 1.5em; } h2 { font-size: 1.3em; margin-top: 2em; } h3 { font-size: 1.1em; margin-top: 1.4em; }
+  table { border-collapse: collapse; margin: 0.6em 0 1em; font-size: 0.92em; width: 100%; }
+  th, td { border: 1px solid #999; padding: 4px 6px; vertical-align: top; text-align: left; }
+  th { background: #eee; }
+  .cap { font-style: italic; font-size: 0.92em; margin: 0.3em 0 1em; }
+  .note { background: #fff6d5; border: 1px solid #e0c060; padding: 8px 12px; font-size: 0.92em; }
+  img { max-width: 100%; }
+  code { font-family: Menlo, Consolas, monospace; font-size: 0.92em; }
+</style>
+</head>
+<body>
+
+<div class="note">
+<b>For the group, not for the report.</b> These are the sections that were empty or thin in the Google Doc
+(Development setup, Tools, Design decisions, Testing methods, Use of AI, Week-by-week table, Results,
+Conclusions, References, Lab 3 question, Appendix B). Every number comes from our serial or SWD logs, the
+group repo's README and commits, our meter readings on 4 Nov, or the text on the VGA photos already in the
+doc. Figure and table numbers continue after the ones already in the doc (Figures 1–6, Tables 1–4; the two
+"Figure x" captions become Figures 7 and 8). Course policy asks that AI-written report text be cited, so the
+Use of AI section says Claude drafted these sections; edit them into your own words if you want to change that.
+</div>
+
+<h2>Development setup and debugging tools</h2>
+
+<h3>Software setup</h3>
+<p>All code was built with the Raspberry Pi Pico VS Code extension's toolchain: Pico SDK 2.3.1, ARM GNU
+toolchain 15.2, CMake and Ninja, board <code>pico2</code>. Each week's folder in our group repository
+(<code>PID_Helicopter/week1_PWM_Demo</code>, <code>week2_IMU_Demo</code>, <code>week3_Helicopter</code>) starts from
+a course demo [2]: week 1 from <code>PWM_Demo</code>, weeks 2 and 3 from <code>MPU6050_IMU_Demo</code>, which already
+contains the VGA driver, the Cornell protothreads and the MPU6050 driver. We added the extension's header
+block to each <code>CMakeLists.txt</code> so that opening a folder on its own gives the Compile and Run buttons.
+To build from a terminal: <code>mkdir build &amp;&amp; cd build &amp;&amp; cmake .. -DPICO_BOARD=pico2 &amp;&amp; make</code>.
+At first we flashed by holding BOOTSEL while plugging in USB and copying <code>Helicopter.uf2</code> to the drive.
+From 4 November we flashed through the Raspberry Pi Debug Probe's SWD port with OpenOCD
+(<code>program Helicopter.elf verify reset</code>), so the Pico never had to be unplugged from the rig.</p>
+
+<h3>Tools</h3>
+<table>
+<tr><th>Tool</th><th>What we used it for</th></tr>
+<tr><td>Raspberry Pi Debug Probe, UART side (GP0/GP1, 115200 baud)</td><td>The serial command interface (Table 2) and, during tuning, a 20 Hz text stream of angle, target and motor command from a test build. Only one program may hold the port: two terminals open at once split the bytes between them and scrambled every reading.</td></tr>
+<tr><td>Debug Probe, SWD side, with OpenOCD</td><td>Flashing, and reading the controller's variables (angle, target, motor command, PID on/off) straight from the Pico's RAM while it flew, without changing the firmware. Every 4 November number in Results was logged this way.</td></tr>
+<tr><td>Python test scripts (our <code>pid-trial.py</code>, later a tuning script)</td><td>Each run: stop the motor, wait for the arm to hang still, send the gains and a list of targets, log every sample, stop the motor, then print overshoot, settling time, final angle and hold command for each step (definitions in Results). Safety stops: motor off if the arm passes a set angle, or if the command sits at the cap for 2.5–3 s without the arm rising.</td></tr>
+<tr><td>Hover-test firmware (<code>week2_hover_test</code>)</td><td>Type a duty cycle, read the settled angle twice a second. Used for the open-loop duty-versus-angle table (Table 7).</td></tr>
+<tr><td>I²C check firmware</td><td>Prints the SDA/SCL line levels and the MPU6050's WHO_AM_I register once a second. Used when the Pico seemed dead after flashing (Testing, problem 1).</td></tr>
+<tr><td>VGA plot (Figure 5)</td><td>The main visual check: angle, target and low-passed motor command over the last 21 s, with gains, feedforward and the current command printed above.</td></tr>
+<tr><td>Digital multimeter</td><td>Motor-board checks before powering up: kill-switch continuity, gate and bleed resistors, motor winding resistance (results in the Lab 3 question below).</td></tr>
+<tr><td>GPIO 14 and 15 test pins</td><td>Toggle once per PWM interrupt and once per VGA frame, for a scope.</td></tr>
+</table>
+
+<h3>Design decisions</h3>
+<p>Table 3 lists the design choices and their alternatives. The numbers behind the main ones came from the bench:</p>
+<ul>
+<li><b>PWM 1 kHz (divider 25, wrap 6000).</b> The handout limits the PWM frequency by the 4N35 optoisolator's speed [1, 3]. Running the controller in the same PWM-wrap interrupt gives an exact 1 ms control period for free.</li>
+<li><b>Motor cap 5800.</b> The arm needs most power on a climb from level to +30°: about 5700 for a few seconds. With the cap at 5600 the arm stalled at +26.3° (Testing, problem 8). Holding level takes only about 4600–5100 (Figure 10), so 5800 leaves headroom without letting the integral wind far above what the motor can use.</li>
+<li><b>Feedforward 4700·cos(θ<sub>set</sub>)<sup>1.8</sup>.</b> On 23 October we measured the command needed to hold each angle open loop (Table 7). Below level it fit 3850·cos(θ)<sup>1.8</sup> to within about 100. After the MOSFET was replaced, holding level took about 4700 instead of 3850, so the gain became 4700.</li>
+<li><b>MPU6050 digital low-pass filter on (register 0x1A = 3, about 44 Hz, 4.9 ms delay [6]).</b> It removes motor vibration inside the IMU, before our 1 kHz sampling can alias it into slow false readings. This was the biggest single fix (problem 7).</li>
+<li><b>Startup ramp 60°/s, integral frozen during it.</b> From rest at about −82°, the setpoint takes 82 / 60 ≈ 1.4 s to reach level, which keeps the motor from going to full command at take-off.</li>
+<li><b>Plot one point every 40 ms.</b> 530 points × 40 ms = 21.2 s on screen, so the whole 20 s demo sequence fits (Figure 9).</li>
+</ul>
+
+<h2>Testing methods</h2>
+<p>We built the system in the order of the weekly checkpoints and tested each piece alone before adding the
+next (Table 5). Before every powered test we stood the arm clear and kept a hand on the kill switch. Every
+scripted run started and ended with the motor off.</p>
+
+<ol>
+<li><b>Open loop (week 1).</b> We started the week 1 demo with the PWM at 0 instead of the demo's 3000, so the motor doesn't spin at boot. Then we typed duty cycles over serial and watched the fan speed change.</li>
+<li><b>Angle only, motor off (week 2).</b> We printed raw accelerometer readings with the arm held hanging, level and straight up (Table 6). From these we picked the axes and signs and measured the offsets (x +0.07 g, z −0.22 g). Without the offsets the angle was off by up to about 12°. We checked the gyro sign by watching it read positive while we lifted the arm by hand.</li>
+<li><b>Open-loop hold power.</b> With the hover-test build we stepped the duty and recorded the settled angle (Table 7). This gave the first Kp guess and later the feedforward curve. It also showed hysteresis: duty 2000 settled at −47° going up but −36° coming down.</li>
+<li><b>Closed loop, P then D then I.</b> An automatic grid sweep of Kp (20–80) and Kd (0–10) with Ki = 0 confirmed the textbook behaviour: P alone sags below the target (Kp 80, Kd 6 held about −34° for a 0° target), more Kp sags less, and any Kd ≥ 3 removed the oscillation and cut settling from about 8 s to 1–2 s. Adding I removed the sag. After that we tuned one run at a time, choosing each run from the last result, and recorded every run.</li>
+<li><b>The demo sequence over serial, then on the button.</b> For tuning, a script sent 0, +30, −30 and 0 at 5 s intervals over serial, so the motor didn't need a hand near the arm. The button was tested first by forcing GPIO 11 low from the Debug Probe, then with the real button: hold = motor off and arm down; release = the sequence on time; no reset between runs.</li>
+</ol>
+
+<h3>Problems we found and how we found them</h3>
+<table>
+<tr><th>#</th><th>Symptom</th><th>How we found the cause</th><th>Fix</th></tr>
+<tr><td>1</td><td>After flashing, the VGA stayed black and the serial port silent.</td><td>The I²C check build showed the MPU6050 not answering: a loose IMU wire. The code was stuck in the IMU start-up.</td><td>Re-seated the wires; added I²C bus recovery at boot (nine SCL clocks); a teammate added power-cycling the IMU from GPIO 10 (main() initialization section).</td></tr>
+<tr><td>2</td><td>Angle read +5 to +17° with the arm hanging and the motor off.</td><td>The raw readings were all zero; our offsets turn zeros into about +17°.</td><td>Same loose wire as problem 1.</td></tr>
+<tr><td>3</td><td>The controller sat at full command while the arm stayed near the bottom.</td><td>Open loop, 4000 and 4500 flung the arm up but 5000 could not lift it at all (the gyro hit its ±250 °/s limit while the arm shook at the bottom). We concluded the motor supply sagged at high duty.</td><td>Capped the controller at 4500 (week 2). <i>Note:</i> these were filter-off runs (problem 7). Afterwards we stopped relying on this explanation.</td></tr>
+<tr><td>4</td><td>Upward steps above level overshot by 13–21° (0 → +30 peaked near +47°).</td><td>Logged the command at each held angle: holding takes most power at level and less above it. With plain PID the integral term carries the previous angle's power into the new step, so the arm gets about 900 too much. A target ramp made it worse (20.7°) and an integral band broke the controller (I never engaged).</td><td>Feedforward from the setpoint (Design decisions). The first try cut the +30 overshoot to 1.2°.</td></tr>
+<tr><td>5</td><td>From rest, the arm flew 20–54° past the first target.</td><td>Full PID error plus full feedforward at once; the gyro saturated, so D could not brake.</td><td>60°/s startup ramp: overshoot 3.0–3.2°.</td></tr>
+<tr><td>6</td><td>The fan kept spinning with the Pico commanding 0, even with the kill switch off.</td><td>The kill switch only removes the gate drive, so a spinning fan meant current flowing drain to source by itself. The run log shows it failed while a loose motor cable was being reconnected; the board ran hot afterwards because a half-on MOSFET dissipates watts.</td><td>Replaced it with an IRF520. The IRF520 needs about 10 V on its gate and has a higher on-resistance, so the same command gave less thrust: holding level went from about 3560 to about 4760, and the cap rose to 5500, then 5800.</td></tr>
+<tr><td>7</td><td>The same capped command ended at +17°, +31.5° or never lifted; the gyro read ±200 °/s while the arm barely moved.</td><td>The MPU6050's own low-pass filter register (0x1A) was never written, so the IMU passed motor vibration straight to our 1 kHz samples, where it aliased into slow false angles. The PID was reacting to readings that weren't real.</td><td>Set DLPF_CFG = 3 (about 44 Hz). Gyro noise during a hold fell from about 19 °/s to 0.7 °/s, and the next flight went from rest to +30° in 2.0 s with 0.2° overshoot. All earlier in-flight angles are unreliable for this reason.</td></tr>
+<tr><td>8</td><td>The +30° step ended 2.6–4.5° high, with the motor at the cap for 78–91% of the step.</td><td>The integral kept growing while the motor was already at the cap, then took seconds to unwind.</td><td>Conditional anti-windup (Figure 4). It showed that the 5600 cap was too low (stalled at +26.3°), so the cap became 5800: +30 then ended at +29.9° with a 30.1° peak.</td></tr>
+<tr><td>9</td><td>Take-off from rest still overshot level by 3–7.5°.</td><td>During the ramp the arm lags the moving setpoint, and the integral stored that lag.</td><td>Freeze the integral during the ramp: overshoot 0.2–1.1° (Table 8).</td></tr>
+<tr><td>10</td><td>After a sequence, turning the kill switch off and back on made the arm leap up and swing.</td><td>The sequence ends with PID on at level. With the motor unpowered the arm drops and the controller climbs to the cap, so re-enabling the motor applies 5800 at once.</td><td>Not fixed in code. Procedure: press the button or type <code>s</code> before turning the kill switch back on. (A "no lift → stop the PID" check worked with the motor unpowered but was reverted before a powered test; see Conclusions.)</td></tr>
+</table>
+<p class="cap">Table 5b. Problems in the order we hit them. "Filter-off" results before problem 7 are kept because they explain decisions we made at the time.</p>
+
+<h2>Use of AI</h2>
+<p>We used Claude (Anthropic, through Claude Code) during all three weeks. Appendix B is the prompt log; Table 12 in it shows
+which commits Claude co-wrote. In summary:</p>
+<ul>
+<li><b>Code.</b> Claude co-wrote most of the code we added to the course demos: the angle calculation and calibration constants, the VGA plots, the PID and serial commands (week 2), the button sequence, feedforward and startup ramp (week 3), the IMU low-pass setting and the anti-windup. Each of those commits carries a <code>Co-Authored-By: Claude</code> line in our repository. The IMU power-cycle and the move of I²C to GPIO 12/13 were a teammate's commit without AI. Hunter Adams' demos supplied the VGA driver, protothreads, MPU6050 driver and program structure. Every change was built and flown on our rig before we kept it, and some suggestions were tried and dropped (target ramp, integral band, a no-lift stop).</li>
+<li><b>Testing.</b> Claude wrote the trial and tuning scripts and ran the scripted bench runs over the Debug Probe while we watched the arm and held the kill switch. It chose each next run from the last result. All measured values in this report come from those logs, our meter readings or the VGA screen.</li>
+<li><b>Debugging.</b> Claude suggested the I²C check build, the MOSFET-failure explanation, the IMU filter register and the anti-windup. It walked us through the multimeter checks of the motor board.</li>
+<li><b>This report.</b> Claude drafted the Development setup, Testing, Results, Conclusions, References and Appendix B sections from our data and code, and made Figures 10 and 11 with a script from our logged numbers. We checked the numbers against the logs.</li>
+</ul>
+
+<h2>Week-by-week development</h2>
+<table>
+<tr><th>Dates (git history)</th><th>Software</th><th>Hardware</th><th>How we checked it</th></tr>
+<tr><td>Week 1 (to 23 Oct)</td><td>PWM demo, starting at 0; replies with the duty set</td><td>Arm, hinge and fan assembled; motor circuit soldered on the PCB</td><td>Fan speed changed with typed duty; motor off at boot</td></tr>
+<tr><td>Week 2 (23 Oct)</td><td>Angle from complementary filter with our axes and offsets; VGA angle and low-passed motor plots; P/I/D over serial; I²C recovery; cap 4500</td><td>IMU wired, Debug Probe on UART</td><td>Raw readings at three known poses (Table 6); hover test (Table 7); Kp/Kd grid sweep; 0 → +30 → −30 → 0 held within 1° with Kp 100, Ki 80, Kd 12</td></tr>
+<tr><td>Week 2–3 (23–30 Oct)</td><td>Feedforward and startup ramp trials; week 3 code: button sequence, gains set at boot, 40 ms plot</td><td>IRLB8721 failed; IRF520 fitted</td><td>Step overshoot with and without each change (problems 4–6)</td></tr>
+<tr><td>Week 3 (4 Nov)</td><td>Week 2 checkoff build (IMU power-cycle, I²C on GP12/13); IRF520 cap; IMU low-pass filter; anti-windup; I frozen in ramp; final gains 150/200/30, cap 5800</td><td>Board metered; hinge re-hung; button on GPIO 11</td><td>Eight gain sets on the demo sequence (Figure 10), three repeat sequences (Table 8), ±45° range run, real button test, VGA photos (Figures 9, 12, 13)</td></tr>
+</table>
+<p class="cap">Table 5. Development and test steps.</p>
+
+<h2>Results</h2>
+
+<h3>How we measured</h3>
+<p>Each 4 November number comes from logging the Pico's angle and motor command over SWD during a run. The
+target changed every 5 s (the demo timing). For each step we report: <b>within 5°</b>, the time from the
+target change until the angle first comes within 5° of the target; <b>settling time</b>, the time after which
+the angle stays within 2° of the target until the step ends; <b>overshoot</b>, how far the angle went past the
+target in the direction it was moving; <b>final angle</b> and <b>hold command</b>, the mean angle and mean
+motor command over the last 1.2 s of the step. To repeat a test: flash the week 3 code, open a serial terminal,
+then type <code>a</code> and the target, and change the target every 5 s.</p>
+
+<h3>The four-angle demo sequence</h3>
+<p><i>[Figure 9: the sequence photo already in the doc, the one with "angle 0.1 deg" at the top.]</i></p>
+<p class="cap">Figure 9. VGA during the button sequence with the final gains (Kp 150, Ki 200, Kd 30, ff 4700).
+Top: target (yellow) and measured angle (white), −90 to +90°. Bottom: low-passed motor command, 0–6000. The
+header reads angle 0.1°, target 0.0, motor 4258 at the end of the sequence.</p>
+<p>Figure 9 shows every feature the handout asks for. At the far left the arm is still holding an earlier target.
+Pressing the button drops the motor command to 0 and the arm falls toward its rest angle. On release the white
+trace climbs along a straight line, the 60°/s startup ramp, and meets level with no visible overshoot. The motor trace rises to about 4500 and stays flat.
+At 5 s the arm climbs to +30° in about a second and the command barely changes: above level the
+feedforward drops, but our arm needs more power there (Figure 11), so the integral term makes up the difference.
+At 10 s the target drops to −30°. The command falls to 0 for a moment, because the fan can't pull the arm down
+and gravity does that, then levels near 3000. The angle dips a few degrees below −30° and recovers. At 15 s the
+arm returns to level. The single dots at each step are the low-passed command passing between levels.
+All four targets are held as flat lines; the motor trace shows the shape of the control signal at every step.</p>
+
+<h3>Settling times at different angles</h3>
+<table>
+<tr><th>Step</th><th>Within 5°</th><th>Settling time (within 2°)</th><th>Overshoot</th><th>Final angle</th><th>Hold command</th></tr>
+<tr><td>Rest (≈ −82°) → 0°</td><td>1.62–1.68 s</td><td>1.78–1.81 s</td><td>0.2–1.1°</td><td>+0.10 to +0.39°</td><td>4883–5068</td></tr>
+<tr><td>0° → +30°</td><td>0.77–0.79 s</td><td>1.03–1.11 s</td><td>0.1–0.3°</td><td>+30.01 to +30.15°</td><td>5363–5384</td></tr>
+<tr><td>+30° → −30°</td><td>0.69–0.72 s</td><td>1.25–1.31 s</td><td>0.1–0.2°</td><td>−30.04 to −30.10°</td><td>2830–2893</td></tr>
+<tr><td>−30° → 0°</td><td>0.45–0.48 s</td><td>0.53–0.56 s</td><td>0.4–0.7°</td><td>−0.2 to 0.0°</td><td>4606–4628</td></tr>
+</table>
+<p class="cap">Table 8. Three demo sequences in a row with the final settings, each starting from rest
+(4 November). Ranges are min–max over the three runs (two runs for the last hold command).</p>
+
+<table>
+<tr><th>Step</th><th>Within 5°</th><th>Settling time (within 2°)</th><th>Overshoot</th><th>Final angle</th><th>Hold command</th></tr>
+<tr><td>Rest → +45°</td><td>3.19 s</td><td>3.56 s</td><td>0.5°</td><td>+44.95°</td><td>5385</td></tr>
+<tr><td>+45° → −45°</td><td>0.72 s</td><td>2.22 s</td><td>13.5°</td><td>−44.62°</td><td>2320</td></tr>
+<tr><td>−45° → +15°</td><td>0.56 s</td><td>not within 2° by 5 s</td><td>2.7°</td><td>+14.64° (still moving, 4.8° range in the last 1.2 s)</td><td>4683</td></tr>
+<tr><td>Hold at +60° (VGA, Figure 12)</td><td colspan="3">held as a flat line on screen</td><td>60.0°</td><td>4626</td></tr>
+<tr><td>Hold at −60° (VGA, Figure 13)</td><td colspan="3">held as a flat line on screen</td><td>−60.0°</td><td>≈ 1030</td></tr>
+</table>
+<p class="cap">Table 9. Other angles, same settings. The ±60° rows are read off the VGA header.</p>
+
+<p>Every step of the demo sequence settles within 2° in 1.8 s or less, with at most 1.1° of overshoot, and the
+three runs agree to within 0.1 s. The first step is the slowest only because of the deliberate ramp: from
+−82° at 60°/s the setpoint alone needs 1.37 s to reach level, so the controller adds only about 0.4 s.
+Small steps settle fastest (−30 → 0 in 0.55 s). Larger and downward steps are worse: +45 → −45 overshot
+13.5°. The fan can only push up, so on a big drop the command hits 0 and the arm falls under gravity
+with nothing to brake it except the D term. The climb from rest to +45° took 3.6 s, because the command
+spends longer near the cap. The final angles are within 0.4° of the target on every demo step; the error
+is about the size of the angle noise (the angle moved by 0.07–0.39° within the last 1.2 s of these steps).</p>
+
+<h3>Stable range</h3>
+<p><i>[Figure 12: the photo with "angle 60.0 deg". Figure 13: the photo with "angle −60.0 deg".]</i></p>
+<p class="cap">Figure 12. Holding +60° (header: target 60.0, motor 4626). Figure 13. A step from about +60° down to
+−60° (header: target −60.0, motor about 1030): the arm falls past the target, bounces once, then holds.</p>
+<p><b>With one set of gains (Kp 150, Ki 200, Kd 30, feedforward 4700, cap 5800) the arm was stable at every
+target we tried from −60° to +60°</b>: −60, −45, −30, 0, +15, +30, +45 and +60° (Tables 8–9, Figures 12–13).
+None oscillated; +15° (reached by a 60° climb) was still creeping toward the target when its 5 s step ended.
+We did not try targets beyond ±60°, so the true limits may be wider. Below −60° the controller has little to work
+with: with the motor off the arm comes to rest anywhere from about −64° to −82° (the hinge and wire bundle
+stop it short of −90°), so lower targets are at or below the rest position. At +60° the hold command is 4626,
+1174 below the cap, so the arm had power to spare. The command limit matters most during climbs rather than
+holds: the climb from 0 to +30° needed about 5700. On 23 October, with the old MOSFET and Kp 100, Ki 80, Kd 12,
+the arm held every target from −70° to +50° within about 1°.</p>
+
+<h3>How we chose the three gains</h3>
+<p>We tuned in the order the course PID pages suggest [4]: P first, then D to damp it, then I to remove the
+steady error. The rig changed twice during the lab (new MOSFET, IMU filter), and each change meant re-tuning.</p>
+<ol>
+<li><b>Starting point.</b> Hover duty ≈ 3600 open loop (Table 7). A P-only controller needs Kp × error to
+supply that much near level. With Kp 80 the arm sagged to about −34° (error 34°, 80 × 34 ≈ 2700), so P alone
+can't hold level without a large error. That is the textbook reason to add I.</li>
+<li><b>D from the sweep.</b> With Ki = 0, Kd = 0 left a ±1.3–1.5° wobble and 8 s settling; Kd 3–10 removed it
+(Testing step 4).</li>
+<li><b>Week 2 gains: Kp 100, Ki 80, Kd 12</b> (old MOSFET): 2.5° overshoot from rest, settled in 3.9 s, held within 0.5°.</li>
+<li><b>Final gains, after the IRF520 and the IMU filter.</b> We flew the full demo sequence with eight gain sets
+(Figure 10). Kd mattered most for the downward step: at Kp 200, Ki 200, raising Kd from 20 to 30 to 40 cut
+the +30 → −30 overshoot from 24.1° to 9.7° to 0°. At Kd 30, lowering Kp from 200 to 150 also removed it
+(0.1°), and the −30° step settled faster (1.44 s against 1.72 s for Kp 200, Kd 40). Lower Ki made the arm
+slow to finish: with Ki 80 the −30° step never got closer than −27.95° and +30° ended at +29.2°. Ki 200
+reached every target. We chose <b>Kp 150, Ki 200, Kd 30</b>. Its remaining weakness, 7.5° overshoot at
+take-off, was fixed by freezing the integral during the ramp rather than by changing gains (Table 8: 0.2–1.1°).</li>
+</ol>
+<p><img src="lab3-figures/fig13-gain-overshoot.png" alt="Grouped bar chart of overshoot for eight gain sets"></p>
+<p class="cap">Figure 10. Overshoot on the take-off (rest → 0°) and the downward step (+30° → −30°) for eight
+gain sets, one demo sequence each (cap 5800, 4 November, before the integral was frozen during the ramp). A
+missing bar means no overshoot; with Ki 80 and Ki 120 the −30° step stopped short of the target instead.</p>
+
+<h3>Holding power and the feedforward model</h3>
+<p><img src="lab3-figures/fig14-hold-command.png" alt="Measured hold command against angle with the feedforward curve"></p>
+<p class="cap">Figure 11. Motor command needed to hold each angle with the final settings (mean of the last 1.2 s
+of each step, Tables 8–9) against the feedforward term 4700·cos(θ)<sup>1.8</sup>. The difference at each angle is
+what the integral term supplies.</p>
+<p>The feedforward assumes that holding power is greatest at level and falls off symmetrically above and below.
+Below level our arm roughly follows it: at −45° and −60° the measured holds (2320 and about 1030) are within 300 of
+the curve. Above level it doesn't: +30° and +45° need about 5370–5385, against 3630 and 2470 from the curve,
+so the integral term supplies 1700–2900 there. Holding level also depends on how the arm got there: 4606–4628
+after coming up from −30°, 4883–5068 after the take-off. On 23 October, with the old MOSFET, the open-loop holds
+also fit the curve below level and were "noisier" above it. We did not identify the cause. Hinge friction, the
+six-wire bundle to the IMU and motor pulling harder as the arm rises, and the fan's thrust changing with angle
+are all possible. The practical result is that feedforward does the job it was added for (removing the large
+upward-step overshoot of problem 4), while the integral term and the anti-windup still carry a large share
+above level. This is also why a climb from level to +30° needs about 5700 and the cap had to be 5800.</p>
+
+<h3>Speed</h3>
+<ul>
+<li><b>Control rate.</b> The PWM period is (6000 + 1) × 25 / 150 MHz = 1.00017 ms, so the controller runs at
+999.8 Hz. That gives 150,000 clock cycles per update.</li>
+<li><b>Where the time goes.</b> The largest cost in the interrupt is the I²C read. At 400 kHz, reading 14 bytes
+from the MPU6050 takes about 155 bit times (a register write, a repeated start, then 14 bytes with
+acknowledges), roughly 0.39 ms, or 39% of the period. This is an estimate from the bus timing, not a
+measurement. The float maths (one <code>atan2f</code>, <code>cosf</code> and <code>powf</code>) runs on the RP2350's
+single-precision FPU. We did not scope the interrupt's length: GPIO 14 toggles once per interrupt, so it shows
+the period (a 500 Hz square wave) but not the duration. Setting it high at the start of the interrupt and low at
+the end would measure it. The 4 November logs show no gaps or stalls in the control loop, but they sample far slower than 1 kHz, so they can't prove that no interrupt ran late.</li>
+<li><b>Sensor delay.</b> The IMU's 44 Hz filter adds about 4.9 ms [6], and the accelerometer smoothing
+(0.05 per sample) has a time constant of about 20 ms; the gyro, which drives the D term and most of the angle,
+is not smoothed by our code.</li>
+</ul>
+
+<h3>Requirements</h3>
+<table>
+<tr><th>Requirement [1]</th><th>Result and evidence</th></tr>
+<tr><td>Angle measured and shown on VGA; a noisy signal investigated</td><td>Met (Figures 9, 12, 13). Noise traced to the IMU filter and fixed (problem 7)</td></tr>
+<tr><td>Low-passed motor command shown, shape visible</td><td>Met: <code>&gt;&gt; 4</code> low-pass, visible steps in Figures 9, 12, 13</td></tr>
+<tr><td>Set angle and gains shown on VGA or serial</td><td>Met: VGA header shows target, Kp, Ki, Kd, ff and motor command</td></tr>
+<tr><td>Serial commands at any time for angle, Kp, Ki, Kd, taking effect immediately</td><td>Met: <code>a p i d</code> (Table 2), read by the next interrupt; changing and restoring gains read back correctly on the Pico</td></tr>
+<tr><td>One set of gains stable over the hover range</td><td>Met from −60° to +60° (Tables 8–9)</td></tr>
+<tr><td>Quick and accurate, without excessive oscillation</td><td>Demo steps settle within 2° in ≤ 1.8 s with ≤ 1.1° overshoot (Table 8)</td></tr>
+<tr><td>Button: motor off while held; 0, +30, −30, 0 at 0, 5, 10, 15 s; no reset</td><td>Met, tested with the real button (Figure 9); no reset was needed between any runs</td></tr>
+</table>
+<p class="cap">Table 10. Handout requirements and the evidence for each.</p>
+
+<h3>Lab 3 question: what is the "extra" 10 kΩ resistor for?</h3>
+<p>Our reading of the circuit, from meter checks rather than a schematic: it runs from the kill switch's "off" contact (the 4N35 collector, pin 5) to the motor-side
+ground: we measured 9.7 kΩ from pin 5 to the power-supply ground with the switch off, next to the 9.68 kΩ gate
+pull-down resistor. When the kill switch disconnects 12 V, the 4N35 collector would otherwise be left floating.
+The bleed resistor holds it at ground, so any charge left on the collector or the MOSFET gate drains away
+and the MOSFET turns fully off. Without it the gate could sit partly on, which is the dangerous state that
+heats the MOSFET.</p>
+
+<h2>Conclusions</h2>
+<p>We built a one-degree-of-freedom helicopter that holds any angle we tried from −60° to +60° with one set of
+gains (Kp 150, Ki 200, Kd 30). It runs the handout's four-angle sequence from the button with every step settled
+within 2° in under 1.8 s and less than 1.2° of overshoot, repeatably across runs. The VGA shows the angle,
+target and low-passed motor command clearly enough to read the controller's behaviour at each step.</p>
+
+<p><b>What we learned.</b> Most of the improvement came from fixing what the controller was given, not from
+changing the gains. The biggest single fix was a register: with the MPU6050's low-pass filter off, motor
+vibration aliased into false angles and no gain set worked reliably. With it on, the first flight held +30° to
+within 0.2°. Second, plain PID handles a load that changes with angle badly: the integral term is slow to learn a
+new holding power, which caused the 13–21° upward overshoot. Feedforward gives most of the power directly and
+leaves I only the leftover. Third, a motor that can only push and a command that saturates need anti-windup and a
+gentle start: freezing and limiting the integral did more for overshoot than any gain change in Figure 10.
+Finally, logging every run turned tuning from guessing into comparing numbers, and showed us when an earlier
+conclusion (the "supply limit" of problem 3) came from bad data.</p>
+
+<p><b>Problems and debugging.</b> The hardest problems were hardware: a loose IMU wire that froze the program at
+start-up, a MOSFET that failed and kept the fan running with the kill switch off, and the MOSFET swap that
+changed every power number. We found each by isolating one part: a firmware build that only tested the I²C bus,
+the observation that the kill switch removes only the gate drive, and meter checks of the board before powering
+it again (Testing, problems 1–10).</p>
+
+<p><b>What we would do differently.</b></p>
+<ul>
+<li>Set the IMU's low-pass filter from the first week. Most of the 23 October tuning data was taken without it.</li>
+<li>Fit an IRLB8721 again (or another logic-level MOSFET) instead of the IRF520, which is only partly on with this board's gate drive and needed a 5800 cap.</li>
+<li>Make the controller safe when the motor loses power: stop the PID if the command sits at the cap for about 2 s
+without the arm rising, and require the button or a new target to restart. We wrote this, and it stopped the
+controller correctly with the motor unpowered, but reverted it before a powered flight could confirm it doesn't
+trigger on a normal climb. Until then the demo procedure is to press the button before turning the kill switch back on.</li>
+<li>Find out why holding above level takes more power than the cos model (Figure 11), for example by measuring
+open-loop holds with the wires routed along the hinge axis, and adjust the feedforward to fit both sides.</li>
+<li>Measure the interrupt's duration on the scope, as described under Speed.</li>
+</ul>
+
+<p><b>Comments on the lab.</b> It would help to say in the handout that the MPU6050 demo leaves the IMU's
+digital low-pass filter off, since the helicopter's motor vibration makes this matter far more than in the
+reaction-wheel lab. A recommended replacement MOSFET with the same pinout would also help groups whose board
+gets damaged.</p>
+
+<h2>References</h2>
+<ol>
+<li>V. H. Adams, "1D Helicopter (PID control)," ECE 4760 Lab 3 handout, and its Motor Circuit and Display pages. https://vanhunteradams.com/Pico/Helicopter/Helicopter.html</li>
+<li>V. H. Adams, Hunter-Adams-RP2040-Demos (PWM/PWM_Demo, Sensors/MPU6050_IMU_Demo, VGA driver, protothreads), GitHub. https://github.com/vha3/Hunter-Adams-RP2040-Demos</li>
+<li>Vishay, 4N35 optocoupler datasheet; Vishay/International Rectifier, IRF520 and IRLB8721 power MOSFET datasheets.</li>
+<li>V. H. Adams, "PID control: a phenomenological introduction" and "PID: an analytical introduction." https://vanhunteradams.com/PID/PID.html</li>
+<li>V. H. Adams, "Complementary filters." https://vanhunteradams.com/Pico/ReactionWheel/Complementary_Filters.html</li>
+<li>InvenSense, MPU-6000/MPU-6050 Register Map and Descriptions, RM-MPU-6000A-00 (register 0x1A, DLPF_CFG bandwidth and delay; register 0x19 sample rate).</li>
+<li>Raspberry Pi Ltd, RP2350 datasheet (PWM slices, Cortex-M33 FPU) and Pico C SDK documentation.</li>
+<li>V. H. Adams, ECE 4760 course policy (lab reports, AI policy). https://vanhunteradams.com/Pico/CourseMaterials/Policy.html</li>
+<li>Our group repository, PID_Helicopter folder (code, README with bench numbers, git history). https://github.com/sharonxrzhu/RP2350-projects-for-ECE4760/tree/main/PID_Helicopter</li>
+</ol>
+
+<h2>Supporting tables for Design and Testing</h2>
+<table>
+<tr><th>Arm pose</th><th>a<sub>x</sub> (g)</th><th>a<sub>y</sub> (g)</th><th>a<sub>z</sub> (g)</th></tr>
+<tr><td>Hanging (6 o'clock)</td><td>+1.08</td><td>−0.06</td><td>−0.24</td></tr>
+<tr><td>Level (3 o'clock)</td><td>+0.10</td><td>+0.04</td><td>+0.81</td></tr>
+<tr><td>Straight up (12 o'clock)</td><td>−0.94</td><td>−0.01</td><td>−0.21</td></tr>
+</table>
+<p class="cap">Table 6. Raw accelerometer readings at three poses (23 October), used to choose x as the
+along-arm axis (sign −1, it points toward the hinge), z as "up", and y as the hinge (gyro) axis, and to find
+the offsets: z reads about −0.2 g whenever the arm is vertical.</p>
+
+<table>
+<tr><th>Duty (of 6000)</th><th>0</th><th>1000</th><th>2000</th><th>2500</th><th>2900</th><th>3100</th><th>3300</th><th>3500</th><th>3600</th><th>4000</th></tr>
+<tr><th>Settled angle</th><td>−76°</td><td>−62°</td><td>−47° (up) / −36° (down)</td><td>−28°</td><td>−20°</td><td>−15°</td><td>−11°</td><td>−4°</td><td>−0.5 ± 1.5°</td><td>ran away to +67°</td></tr>
+</table>
+<p class="cap">Table 7. Open-loop hover test with the original IRLB8721 MOSFET (23 October). Above level a little more
+duty runs the arm away upward, because gravity's torque falls as cos θ: open loop can't hold an angle above level,
+which is why closed-loop control is needed. These were taken before the IMU filter was on, with the arm still,
+so the angles are reliable.</p>
+
+<h2>Appendix B: AI prompt log</h2>
+<p>Counts below come from the saved Claude Code session transcripts and from git (code files only:
+<code>.c</code>, <code>.h</code>, <code>.py</code>, <code>CMakeLists.txt</code>, excluding the course's VGA and protothreads files).
+"Words" counts the words we typed and the words Claude wrote in replies (not code or tool output). "Suggested"
+counts Claude's edits to our code files; "accepted" is what we committed. Edits not committed were tried on the
+bench and dropped.</p>
+<table>
+<tr><th>Session</th><th>What we asked for</th><th>Prompts</th><th>Words (us / Claude)</th><th>Code edits suggested</th><th>Accepted (commits, lines +/−)</th></tr>
+<tr><td>1. 23 Oct, 17:40 – 24 Oct, 01:46 UTC</td><td>A step-by-step guide to Lab 3; week 1 and 2 code from the demos; IMU axis calibration; hover-test tool; why the arm won't rise; PID tuning runs and tools; cap the motor</td><td>88</td><td>2,193 / 22,711</td><td>30</td><td>b9e7e6f, 7260bc9, 34c5247, 93ee0a6, 35c6add, df25f1a, f9b2515: +759 / −42 (555 of the + lines are the hover-test tool)</td></tr>
+<tr><td>2. 23 Oct, 21:38 – 30 Oct, 17:58 UTC</td><td>Fix the upward overshoot (ramp, I band, feedforward trials); diagnose the fan running with the motor off; IRF520 setup; write the week 3 button sequence</td><td>44</td><td>2,582 / 15,822</td><td>26</td><td>5814315, c7480e7: +366 / −63</td></tr>
+<tr><td>3. 4 Nov, 18:07 – 5 Nov, 00:02 UTC</td><td>Check the motor board with a meter; fly and tune the week 3 code; find why the same command gives different angles; fix the +30 overshoot; "tune and test more till it's perfect"; commit and merge; which parts were AI-written</td><td>111</td><td>5,850 / 25,743</td><td>45</td><td>4098528, 13f3b9a, 6562879: +77 / −46. Rejected: a no-lift stop (reverted after one test)</td></tr>
+</table>
+<p class="cap">Table 12. Claude Code sessions that produced code in our submission. Session 3 also included
+modelling the rig in a CAD tool; its counts include that conversation. Two short sessions on 23 October
+(13 prompts in all) only built a study guide and wrote no submitted code. The teammate's "Week 2 checkoff"
+commit (d92fcad, +24 / −8: IMU power-cycle, I²C on GPIO 12/13) has no AI co-author.</p>
+
+</body>
+</html>
