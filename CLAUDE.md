@@ -8,6 +8,9 @@ in chat or memory.
 **Start here for Lab 2:** `notes/lab2-status.md` (where things stand, what's
 next, what hasn't been checked on the board).
 
+**Lab 2 report:** `notes/lab2-report-guidelines.md` (every report rule from
+the course site, the rubric, and what each section needs for Lab 2).
+
 ## How to work with the student
 
 - **ECE 4760 undergraduate, not 5730.** Requirements marked 5730-only never apply.
