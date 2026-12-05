@@ -15,6 +15,7 @@ laptop.
 | Final project proposal (main tab + "Test procedures" tab) | https://claude.ai/artifact/W9TnAD1FCV8HWrH9HiFUyB | `proposal.md`, `test-procedures.md` |
 | Team pitch (for the group meeting) | https://claude.ai/artifact/1xSSAcWzxP5pNcSSc5nWW4 | `team-pitch.md` |
 | Pet spec (desk-pet personality on top of Mini-Sat) | https://claude.ai/artifact/5YcCHzAxkoehVV6yxvTqoj | `pet-spec.md` |
+| Build guide (parts + assembly order, not yet built) | — | `build-guide.md` |
 
 The live docs are the source of truth; the copies here are snapshots from
 29 Oct 2026 without the diagrams. Read the live doc before editing, and
