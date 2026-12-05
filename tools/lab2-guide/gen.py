@@ -422,7 +422,7 @@ W.append(f'''
           <tr><td>7 VSS</td><td>GND</td></tr>
         </tbody>
       </table></div>
-      <p>These are the course DMA demo's pins, except MISO: the demo also claims GPIO 4, which is your encoder's B, and the DAC never sends anything back, so this code leaves MISO out.</p>
+      <p>These are the course DMA demo's pins, except MISO: the demo also claims GPIO 4, which is where your encoder's push switch goes (week 3), and the DAC never sends anything back, so this code leaves MISO out.</p>
 
       <h4>Before the code: a sound is a list of numbers, and DMA sends it</h4>
       <p>As in Lab 1, the speaker follows the DAC's voltage. Here the whole thunk is worked out <b>once at startup</b> and stored as 1 323 numbers: a low tone that drops in pitch and fades out. Playing it means sending those numbers to the DAC 44 105 times a second, which takes 30 ms. Each number is a 16-bit word: the top 4 bits are settings (channel B, gain, on) and the bottom 12 bits are the level, 0–4095, where 2048, the middle, is silence.</p>
